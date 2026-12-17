@@ -1,0 +1,31 @@
+# Node
+node_modules/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# 生成产物与模型权重（原始画作 assets/raw 除外）
+outputs/
+models/
+
+# 规划/调研等过程文档（仅保留本地）
+项目规划_*.md
+单图深度渲染研究调研_*.md
+
+# 临时与本地工具
+tmp/
+.workbuddy-ai/
+*.log
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
