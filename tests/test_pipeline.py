@@ -10,7 +10,7 @@ import unittest
 import cv2
 import numpy as np
 
-from pipeline import depth_optimize, ink_layers, ink_prior, layer_order
+from pipeline import depth_optimize, ink_layers, ink_prior, layer_order, object_masks
 from pipeline.common import box_filter, colorize, guided_filter, label, percentile_norm
 
 
@@ -124,6 +124,49 @@ class InkLayersTest(unittest.TestCase):
         ids = np.unique(labels)
         self.assertEqual(int(ids.min()), 1)
         self.assertLessEqual(len(ids), 4)
+
+
+class ObjectMasksTest(unittest.TestCase):
+    def _setup(self):
+        # 4 个区域号：id1 大背景(类 50%)，id2/id3 同一对象的两段（树冠/树干），id4 孤立小块
+        labels = np.ones((100, 100), np.int32)
+        labels[:, 50:] = 2
+        labels[70:, 50:] = 3
+        labels[5:15, 5:15] = 4
+        objects = np.zeros((100, 100), np.int32)
+        objects[10:, 50:] = 1       # 对象1 覆盖 id2 + id3（id3 完整在对象内）
+        objects[5:17, 5:15] = 2     # 对象2 覆盖 id4(主体) + 少量 id1
+        return labels, objects
+
+    def test_same_object_merged_into_majority_group(self):
+        labels, objects = self._setup()
+        groups = {"near": {1}, "mid": {2, 4}, "far": {3}}
+        # 对象1: id2 占 72%、id3 占 27% → id3 应被并入 id2 所在组 mid
+        new, moves, _ = object_masks.apply_object_constraints(labels, objects, groups)
+        self.assertEqual(new["mid"], {2, 3, 4})
+        self.assertEqual(new["far"], set())
+        self.assertEqual(len(moves), 1)
+        self.assertIn("id3", moves[0])
+
+    def test_ambiguous_or_oversized_left_untouched(self):
+        labels, objects = self._setup()
+        # 对象2: id1 面积远大于对象，不应被移动
+        groups = {"near": {2, 3}, "mid": {1}, "far": {4}}
+        new, moves, notes = object_masks.apply_object_constraints(labels, objects, groups)
+        self.assertEqual(new["mid"], {1})
+        self.assertEqual(new["far"], {4})
+        self.assertTrue(any("面积远大于对象" in n for n in notes))
+
+    def test_largest_first_partition(self):
+        masks = np.zeros((3, 20, 20), bool)
+        masks[0, :, :10] = True          # 左半
+        masks[1, :, :] = True            # 最大：全图（应最先占满）
+        masks[2, :5, :5] = True          # 最小：被覆盖，应被丢弃
+        scores = np.array([0.9, 0.8, 0.9], np.float32)
+        obj, info = object_masks.largest_first_partition(masks, scores)
+        self.assertEqual(len(info), 1)
+        self.assertTrue((obj == 1).all())
+        self.assertEqual(info[0]["mask"], 1)
 
 
 if __name__ == "__main__":

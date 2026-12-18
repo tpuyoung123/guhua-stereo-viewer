@@ -35,6 +35,7 @@
 │   ├── depth_optimize.py          #   深度优化（墨色先验 + 留白先验 + 融合 + 法线）
 │   ├── ink_prior.py               #   第一版墨色先验（消融对照）
 │   ├── ink_layers.py              #   SLIC 墨色区域分层
+│   ├── object_masks.py            #   可选：SlimSAM 自动掩码 → 景物整体分区（无类别标签）
 │   ├── layer_order.py             #   触地点定序
 │   ├── build_three_layers.py      #   三层剪纸素材（近/中/远 RGBA + 视差自检）
 │   ├── render_stage.py            #   三层展台效果图
@@ -53,7 +54,8 @@
 │   └── experiments/               # 探索阶段产物（消融 / 对照组 / 弃用路线 / 旧版 v1 场景）
 ├── models/                        # 模型权重（gitignored）
 │   ├── Depth-Anything-V2-Large-hf/
-│   └── Depth-Anything-V2-Small-hf/
+│   ├── Depth-Anything-V2-Small-hf/
+│   └── SlimSAM-uniform-77/        #   可选：object_masks.py 用（39 MB）
 ├── web/                           # 前端占位（Three.js，未实现）
 ├── scripts/                       # 预留
 ├── tmp/                           # 本地环境（gitignored）
@@ -90,7 +92,7 @@ assets/raw/xxx.jpg
           │
           ├─ build_three_layers.py   区域 → 近/中/远三层 RGBA 剪纸卡 + Telea 窄环补洞 + 视差/展台自检
           ├─ render_stage.py         三层展台效果图 render.jpg
-          └─ render_sideview.py      三层侧视立牌图 sideview.jpg（共同基线 + YAW 透视旋转 + 标签）
+          └─ render_sideview.py      三层侧视立牌图 sideview.jpg（模切白边异形立牌 + 错落透视 + 投影 + 宋体标签）
 ```
 
 `[1]–[4]` 由 `run_pipeline.py` 一条命令串联。
@@ -107,27 +109,38 @@ assets/raw/xxx.jpg
 | `pipeline/depth_optimize.py` | 深度优化 | InkPrior v2（明度 0.40 / 饱和度 0.10·色度门控 / 笔触密度 0.30 / 纵向位置 0.20·三远幂次）+ VoidPrior（留白·云雾→最远，水面→中远）+ 自适应融合 `w_model = α + (1−α)·conf`（留白/云雾处压低模型可信度）+ 引导滤波（r=16, eps=1e-2）+ 法线图（OpenGL，+Y 向上）；`--ablate` 输出 α 消融图 |
 | `pipeline/ink_prior.py` | v1 先验 | 第一版三项墨色先验（明度 / 笔触密度 / 纵向位置）+ 边缘引导融合，保留作消融对照 |
 | `pipeline/ink_layers.py` | 区域分层 | SLIC 超像素 → 邻接图按 Lab 颜色合并 → 小区域并入相邻大区域；依赖 `cv2.ximgproc`（opencv-contrib） |
+| `pipeline/object_masks.py` | 景物整体 | 可选层：SlimSAM 自动掩码（transformers `SamModel` + `pipeline("mask-generation")`，无需类别标签）→ 按面积从大到小贪心分区；`apply_object_constraints` 把同一对象覆盖的区域号约束到同组（供 `build_three_layers --objects` 调用） |
 | `pipeline/layer_order.py` | 定序 | 触地点（层内 98% 分位行）处深度中位数 + β 构图证据，使层等级单调；`meany` 旧判据保留作 A/B；无掩码时退化为 k-means 深度分层 |
 | `pipeline/build_three_layers.py` | 三层素材 | 区域按画人工分组为 近/中/远；远层铺满画布，仅对位移后会露出的窄环带做 Telea 补洞；导出 near/mid/far.png、layers3.json、aligned / stage / look_left / look_right / preview |
 | `pipeline/render_stage.py` | 展台图 | 远/中/近三张剪纸卡并排 + 标题/图注；`--ignore-ids` 剔除误入分组的区域（如亭柳图 id1 画布边框） |
-| `pipeline/render_sideview.py` | 侧视图 | 左上「原画 / 深度图」小图 + 三层立牌：裁到轮廓包围盒、底边齐平于公共基线、相邻重叠 1/4、远层缩至 0.62 并雾化；绕竖轴 YAW 透视旋转（近 +0.11 / 中 −0.14 / 远 −0.10）；标签引线挂在基线上 |
+| `pipeline/render_sideview.py` | 侧视图 | 对照参考图的立牌风：左上白边细框「原画 / 深度图」小图（角上宋体角标）+ 三张异形剪纸立牌——`diecut_margin` 沿轮廓裁切并留宣纸白边（圆角化模切外形），**下半部分（`SOLID_LOWER=0.5` 高度内）逐行补齐为实体块**、底边为完整直边，补出的空区用本层画面色彩平滑修补（缩小后 Telea）；自左向右错落后退（`DEPTH_ROW` 逐级抬高基线）、绕竖轴带透视旋转（`YAW` 近 +0.11 / 中 −0.10 / 远 −0.05，基线倾角 `TILT`）、远层雾化；脚下桌面投影 + 接触阴影；宋体两行标签（前景层（近）/ 中景层（中）/ 远景层（远））挂各自基线下方 |
 | `experiments/*.py` | 弃用实验 | Marigold / MoGe 推理与多深度源融合脚本。实测均为负收益，不参与主链路，仅保留作报告证据 |
 
 ## 环境与依赖
 
 - Python 3.10+（实测 3.13）
-- `pip install -r requirements.txt`（numpy / opencv-contrib-python-headless / torch / transformers / pillow / safetensors；有 NVIDIA GPU 时请装对应 CUDA 版 torch）；依赖同样声明在 `pyproject.toml`，也可 `pip install -e .` 安装为可编辑包（包名 `guhua-pipeline`）
+- 虚拟环境用 [uv](https://github.com/astral-sh/uv) 管理（实测 uv 0.14.0；本机 `uv.exe` 在 `%LOCALAPPDATA%\Programs\uv`）：
+  ```bash
+  uv venv --python 3.13 tmp/opt_venv
+  uv pip install --python tmp/opt_venv/Scripts/python.exe -r requirements.txt
+  ```
+  （等价于 `pip install -r requirements.txt`；numpy / opencv-contrib-python-headless / torch / torchvision / transformers / pillow / safetensors；有 NVIDIA GPU 时请装对应 CUDA 版 torch）；依赖同样声明在 `pyproject.toml`，也可 `uv pip install --python tmp/opt_venv/Scripts/python.exe -e .` 安装为可编辑包（包名 `guhua-pipeline`）
+- 可选 mmseg 环境（仅跑 MMSeg 系模型如 ShanShuiSeg-B5 时需要，与主环境隔离）：`tmp/mmseg_venv`，uv 创建的 Python 3.8.20，含 torch 1.12.1+cpu、torchvision 0.13.1+cpu、mmcv-full 1.6.2（OpenMMLab 预编译 CPU wheel）、mmsegmentation 0.30.0、numpy 1.24.4、Pillow 10.4.0、opencv-python-headless 4.10、setuptools 74
 - 模型权重放到 `models/`（每个目录含 `config.json`、`preprocessor_config.json`、`model.safetensors`）：
 
 | 目录 | 说明 | safetensors 大小 |
 |---|---|---|
 | `models/Depth-Anything-V2-Large-hf/` | 主用（最终成品） | 1.34 GB |
 | `models/Depth-Anything-V2-Small-hf/` | 对照 | 99 MB |
+| `models/SlimSAM-uniform-77/` | 可选：`object_masks.py` 景物整体掩码 | 39 MB |
+| `models/sam-vit-base/` | 可选：更大的 SAM（`object_masks.py --model` 用） | 375 MB |
 
 下载来源（任选其一，权重相同）：
 - ModelScope（更快）：`https://www.modelscope.cn/models/depth-anything/Depth-Anything-V2-Large-hf`
 - HuggingFace：`https://huggingface.co/depth-anything/Depth-Anything-V2-Large-hf`（国内可用 `https://hf-mirror.com/depth-anything/Depth-Anything-V2-Large-hf`）
 - Large 权重 SHA256：`4e01e34ed5549b529b70b92d53226bc370f03041977b390d3dde45d47f516cf9`
+- SlimSAM-uniform-77：`https://www.modelscope.cn/models/Zigeng/SlimSAM-uniform-77`（`resolve/master/<file>` 取 `config.json`、`preprocessor_config.json`、`model.safetensors`）
+- SAM ViT-B：`https://www.modelscope.cn/models/facebook/sam-vit-base`（文件同上；`sam-vit-large` / `sam-vit-huge` 也在 ModelScope 有镜像，CPU 上更慢）
 
 ## 开发与测试
 
@@ -185,6 +198,19 @@ python -m pipeline.render_sideview \
 
 **Small 对照**：把 `--model` 换成 `models/Depth-Anything-V2-Small-hf`（分组同上），输出目录改为 `outputs/*_small`；也可用 `--depth <已有 depth_model16.png>` 复用已有深度跳过推理。
 
+**景物整体掩码（可选，`object_masks.py`：类别无关，不分类别标签）**：SlimSAM 自动掩码 → 按面积从大到小贪心放置（嵌套局部掩码让位给整体掩码）→ `objects.png` 对象分区图；传给 `build_three_layers.py --objects` 后，同一对象覆盖的多个区域号会自动并入同一组（某对象占 ≥60% 的区域号为主体内，其余 ≥15% 占比且面积 ≤3× 对象面积的区域号随之入组；无明确主体的掩码只报告不动）。查士标示例（垂柳树冠+树干被识别为一个整体，自动把 id5 从 mid 移入 near）：
+
+```bash
+python -m pipeline.object_masks outputs/zhashibiao_large/original.jpg \
+    --model models/SlimSAM-uniform-77 --out outputs/zhashibiao_large/objects
+python -m pipeline.build_three_layers \
+    --image outputs/zhashibiao_large/original.jpg --labels outputs/zhashibiao_large/labels.png \
+    --near 2,6,7,9,10,11,12 --mid 4,5,8 --far 1,3 \
+    --objects outputs/zhashibiao_large/objects/objects.png --out outputs/zhashibiao_large/layers3
+```
+
+CPU 耗时：`--points-per-crop 32` 约 6 min/幅（SlimSAM：47 个掩码→16 对象，未覆盖 60.4%；SAM ViT-B `--model models/sam-vit-base`：401.8 s，65 个掩码→20 个实例，未覆盖 62.4%）；`--points-per-crop 16` 约 40 s 但掩码更少。产物 `objects/{objects.png, objects_overlay.jpg, objects_vis.jpg（独立分割实例图）, objects.json}`。注意：SAM ViT-B 的实例图（`outputs/zhashibiao_large/objects_sam_b/`）里个别掩码会把相邻淡色带与对岸树混成一条（如对象7：id3 31% + id5 64%），直接喂 `--objects` 会误把 id3 并入 near，故约束仍用 SlimSAM 版结果、ViT-B 版作实例图展示。
+
 ### 常用参数
 
 | 参数 | 默认 | 说明 |
@@ -197,7 +223,10 @@ python -m pipeline.render_sideview \
 | `--max-shift` | 80 | 前端相机平移上限（px，写入 scene.json） |
 | `--ignore-ids` | — | 显示时剔除的区域号（`render_stage.py` / `render_sideview.py`） |
 | `--top-crop` | — | 按层裁掉顶部细条，格式 `层名:比例`（`render_sideview.py`） |
-| `YAW` | near +0.11 / mid −0.14 / far −0.10 | `render_sideview.py` 顶部常量：绕竖轴的透视旋转量（正值 = 右近右高） |
+| `--objects` | — | `build_three_layers.py`：`object_masks.py` 产出的 `objects.png`，同一对象覆盖的区域号自动约束到同组（`--obj-min-share 0.15` / `--obj-majority 0.60` / `--obj-max-ratio 3.0`） |
+| `YAW` / `TILT` | near +0.11 +0.050 / mid −0.10 −0.025 / far −0.05 −0.020 | `render_sideview.py` 顶部常量：绕竖轴透视旋转量（正值 = 右近右高）与基线倾角 |
+| `MARGIN` | near/mid 20、far 18 | `render_sideview.py`：立牌模切白边宽度（工作分辨率 px） |
+| `SOLID_LOWER` | 0.5 | `render_sideview.py`：立牌自下而上补齐为实体块（下半部分保持完整）的高度比例 |
 
 ## 产物说明（outputs/）
 
@@ -257,7 +286,7 @@ python -m pipeline.render_sideview \
 
 ## 已知限制与后续
 
-- 三层分组为按画人工指定；自动分组 / 组内保序仍是缺口（scene.json 中存在远层 level 高于中/近层的交错）。
+- 三层分组为按画人工指定；`object_masks.py` + `--objects` 已能约束"同一整体不被拆到不同层"（查士标垂柳 id5→near），但 SlimSAM 在写意笔墨上掩码稀疏（未覆盖 ~60%）且偶有跨景物误掩码（如对岸树影+柳梢，触发"无明确主体"只报告），全自动分组仍未实现。
 - 只支持小幅视差（大位移会露出未补全区域）；中/近层隐藏带补全与更大视角尚未实现。
 - `water` 水面先验未触发（阈值未调）。
 - `web/` 前端（Three.js 四模式对照 UI）尚未实现，目前交付为离线资产与展示图。

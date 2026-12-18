@@ -32,6 +32,7 @@ import cv2
 import numpy as np
 
 from .common import guided_filter, read_image
+from .object_masks import apply_object_constraints
 
 PAPER = (222, 233, 242)  # BGR：米色宣纸
 
@@ -115,6 +116,11 @@ def main() -> None:
     ap.add_argument("--far", default="1,3,4,5")
     ap.add_argument("--shift", default="24,10,3", help="近/中/远最大位移 px")
     ap.add_argument("--out", default="outputs/xishan_large/layers3")
+    ap.add_argument("--objects", default="",
+                    help="可选：object_masks.py 产出的 objects.png；同一对象覆盖的多个区域号自动约束到同组")
+    ap.add_argument("--obj-min-share", type=float, default=0.15, help="对象内区域号并入的最小组内占比")
+    ap.add_argument("--obj-majority", type=float, default=0.60, help="对象主体的最小占比，低于则只报告不移动")
+    ap.add_argument("--obj-max-ratio", type=float, default=3.0, help="可被并入的区域号面积上限（相对对象面积倍数）")
     args = ap.parse_args()
 
     bgr = read_image(args.image)
@@ -130,6 +136,28 @@ def main() -> None:
     if all_ids - assigned:
         print(f"warning: 未分组层号 {sorted(all_ids - assigned)} 归入远层")
         far_ids |= (all_ids - assigned)
+
+    obj_meta = None
+    if args.objects:
+        op = Path(args.objects)
+        if not op.exists():
+            raise SystemExit(f"对象分区图不存在：{op}")
+        obj = cv2.imread(str(op), cv2.IMREAD_UNCHANGED)
+        if obj is None:
+            raise SystemExit(f"对象分区图读取失败：{op}")
+        if obj.ndim == 3:
+            obj = obj[..., 0]
+        if obj.shape[:2] != (h, w):
+            obj = cv2.resize(obj, (w, h), interpolation=cv2.INTER_NEAREST)
+        groups, moves, notes = apply_object_constraints(
+            labels, obj.astype(np.int32), {"near": near_ids, "mid": mid_ids, "far": far_ids},
+            args.obj_min_share, args.obj_majority, args.obj_max_ratio)
+        near_ids, mid_ids, far_ids = groups["near"], groups["mid"], groups["far"]
+        for line in moves:
+            print(f"objects: 移动 {line}")
+        for line in notes:
+            print(f"objects: 说明 {line}")
+        obj_meta = {"path": str(op), "moves": moves, "notes": notes}
 
     m_near = np.isin(labels, list(near_ids)).astype(np.uint8) * 255
     m_mid = np.isin(labels, list(mid_ids)).astype(np.uint8) * 255
@@ -198,6 +226,8 @@ def main() -> None:
         "coverage": {"near": float((m_near > 0).mean()), "mid": float((m_mid > 0).mean())},
         "inpainted_fraction": float((hole > 0).mean()),
     }
+    if obj_meta is not None:
+        meta["objects"] = obj_meta
     (out / "layers3.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print(f"near={sorted(near_ids)}  mid={sorted(mid_ids)}  far={sorted(far_ids)}")
