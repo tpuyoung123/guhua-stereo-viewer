@@ -41,7 +41,7 @@ from ..completion.superres import extract_high_freq_detail, generate_xuan_paper_
 from ..depth.engine import run_depth_engine, stabilize_foliage_depth
 from ..layering.labels import build_layering_labels, render_color_blocks
 from ..depth.fusion import prepare_layering_depth
-from ..layering.ldi import extract_zone_ldi_sheets
+from ..layering.ldi import extract_zone_ldi_sheets, resize_zone_label_depth
 
 Image.MAX_IMAGE_PIXELS = None
 logger = logging.getLogger(__name__)
@@ -195,9 +195,10 @@ def run_scene_pipeline(
         ry0 = int(round(zdef["v0"] * ref_h))
         ry1 = max(ry0 + 8, int(round(zdef["v1"] * ref_h)))
 
-        z_depth = cv2.resize(depth_render_ref[ry0:ry1, rx0:rx1], (bw, bh), interpolation=cv2.INTER_AREA if (rx1 - rx0) > bw else cv2.INTER_CUBIC)
+        z_depth, z_labels = resize_zone_label_depth(
+            depth_render_ref, global_labels_ref, rx0, ry0, rx1, ry1, bw, bh, k_layers
+        )
         z_sem = cv2.resize(sem_ref[ry0:ry1, rx0:rx1], (bw, bh), interpolation=cv2.INTER_NEAREST)
-        z_labels = cv2.resize(global_labels_ref[ry0:ry1, rx0:rx1].astype(np.int32), (bw, bh), interpolation=cv2.INTER_NEAREST)
         z_water = cv2.resize(water_global_ref[ry0:ry1, rx0:rx1], (bw, bh), interpolation=cv2.INTER_LINEAR)
 
         # Also save Marigold raw depth for depth-source ablation view

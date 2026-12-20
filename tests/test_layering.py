@@ -135,6 +135,29 @@ class LdiThinOcclusionTest(unittest.TestCase):
         self.assertGreater(mid.major_occ_px, 0)
         self.assertGreater(mid.thin_occ_px, 0)
 
+    def test_label_consistent_zone_resample(self):
+        labels = np.full((40, 60), 2, np.int32)
+        labels[0:2, 0:2] = 0  # tiny far-layer hole inside a 3x4 near-tree destination cell
+        depth = np.full((40, 60), 0.92, np.float32)
+        depth[0:2, 0:2] = 0.08
+        z_depth, z_labels = ldi_layers.resize_zone_label_depth(
+            depth, labels, 0, 0, 60, 40, 20, 10, 3
+        )
+        self.assertTrue((z_labels == 2).all())
+        self.assertGreater(float(z_depth.min()), 0.85)
+
+    def test_smooth_exterior_depth_has_no_voronoi_cliffs(self):
+        depth = np.full((64, 64), 0.5, np.float32)
+        support = np.zeros((64, 64), bool)
+        support[8:24, 8:24] = True
+        support[40:56, 40:56] = True
+        depth[support] = 0.9
+        out = ldi_layers._smooth_exterior_depth(depth, support)
+        self.assertTrue(np.allclose(out[support], 0.9, atol=1e-5))
+        gy = np.abs(np.diff(out, axis=0))
+        gx = np.abs(np.diff(out, axis=1))
+        self.assertLess(float(max(gx.max(), gy.max())), 0.2)
+
 
 class FoliageDepthTest(unittest.TestCase):
     def test_flattens_canopy_depth_jitter(self):

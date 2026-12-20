@@ -97,6 +97,52 @@ def _nearest_extrapolate_float(values: np.ndarray, valid_mask: np.ndarray, max_d
     return out
 
 
+def _smooth_exterior_depth(values: np.ndarray, support_mask: np.ndarray) -> np.ndarray:
+    """Diffuse support depth smoothly across the alpha==0 exterior (avoids Voronoi ridges sampled by coarse meshes)."""
+    sup = support_mask > 0
+    if sup.all() or not sup.any():
+        return values.copy()
+    cur = _nearest_extrapolate_float(values, support_mask, max_dist=0)
+    for sigma in (32.0, 16.0, 8.0, 4.0, 2.0):
+        blurred = cv2.GaussianBlur(cur, (0, 0), sigma)
+        cur = np.where(sup, values, blurred)
+    return np.clip(cur, 0.0, 1.0).astype(np.float32)
+
+
+def resize_zone_label_depth(
+    depth_ref: np.ndarray,
+    labels_ref: np.ndarray,
+    rx0: int,
+    ry0: int,
+    rx1: int,
+    ry1: int,
+    bw: int,
+    bh: int,
+    num_layers: int,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Majority-vote label resample with depth averaged only over source pixels of the winning label."""
+    crop_d = depth_ref[ry0:ry1, rx0:rx1].astype(np.float32)
+    crop_l = labels_ref[ry0:ry1, rx0:rx1].astype(np.int32)
+    interp = cv2.INTER_AREA if (rx1 - rx0) > bw else cv2.INTER_LINEAR
+    votes, nums = [], []
+    for k in range(num_layers):
+        m = (crop_l == k).astype(np.float32)
+        votes.append(cv2.resize(m, (bw, bh), interpolation=interp))
+        nums.append(cv2.resize(crop_d * m, (bw, bh), interpolation=interp))
+    votes = np.stack(votes, axis=-1)
+    z_labels = np.argmax(votes, axis=-1).astype(np.int32)
+    z_depth = np.zeros((bh, bw), dtype=np.float32)
+    wsum = np.zeros((bh, bw), dtype=np.float32)
+    for k in range(num_layers):
+        sel = (z_labels == k) & (votes[..., k] > 1e-4)
+        den = np.maximum(votes[..., k], 1e-4)
+        z_depth[sel] = nums[k][sel] / den[sel]
+        wsum[sel] = votes[..., k][sel]
+    fallback = cv2.resize(crop_d, (bw, bh), interpolation=interp)
+    z_depth = np.where(wsum > 1e-4, z_depth, fallback).astype(np.float32)
+    return z_depth, z_labels
+
+
 def _harmonic_extrapolate_depth(
     depth: np.ndarray,
     known_mask: np.ndarray,
@@ -438,12 +484,12 @@ def extract_zone_ldi_sheets(
                     layer_depth, known_mask=known_d_mask, fill_mask=(inpaint_mask > 0), far_cap=far_cap
                 )
 
-            # 3. Outward nearest-support extrapolation across `alpha == 0` exterior (16px+ safety)
+            # 3. Smooth diffusion of support depth across `alpha == 0` exterior
             #    CRITICAL: prevents WebGL mesh vertices outside a sharp peak or thin willow branch
-            #    from dipping down to background depth (ZERO silhouette bevel/rubber-stretch!).
+            #    from sampling nearest-neighbor Voronoi ridges (silhouette bevel / rubber-stretch!).
             support = (known_d_mask | (inpaint_mask > 0)).astype(np.uint8)
             if support.any():
-                layer_depth = _nearest_extrapolate_float(layer_depth, support, max_dist=20)
+                layer_depth = _smooth_exterior_depth(layer_depth, support)
 
             # ---- Adaptive Render Alpha: Razor-sharp (0.55px) on Occlusion Edges, Silky (1.2px) on Continuous Edges! ----
             # Classify outer edge of `support` bordering `below` (farther sheets):
