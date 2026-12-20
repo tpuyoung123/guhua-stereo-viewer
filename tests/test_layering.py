@@ -7,8 +7,10 @@ import unittest
 import cv2
 import numpy as np
 
+from src.depth import engine as depth_engine
 from src.depth import fusion
 from src.layering import labels as layering
+from src.layering import ldi as ldi_layers
 
 
 class ColorBlockTest(unittest.TestCase):
@@ -85,6 +87,73 @@ class DepthFusionTest(unittest.TestCase):
         y = fusion.percentile_norm(x, 5, 95)
         self.assertAlmostEqual(float(y.min()), 0.0, places=5)
         self.assertAlmostEqual(float(y.max()), 1.0, places=5)
+
+
+class TreeConsistencyTest(unittest.TestCase):
+    def test_large_tree_locked_with_ink_fringe(self):
+        h, w = 80, 120
+        bgr = np.full((h, w, 3), 235, np.uint8)
+        sem = np.zeros((h, w), np.int32)
+        labels = np.zeros((h, w), np.int32)
+        sem[10:65, 10:60] = 3
+        bgr[10:65, 10:60] = 55
+        labels[10:40, 10:60] = 2
+        labels[40:65, 10:60] = 0
+        # Dark needle fringe outside CLPD tree mask (misclassified as cloud)
+        sem[20:45, 61:64] = 4
+        bgr[20:45, 61:64] = 45
+        depth = np.full((h, w), 0.35, np.float32)
+        out, info = layering.apply_clpd_tree_vote(
+            labels, sem, depth, bgr=bgr, mode="majority", close_r=2,
+            min_area=0.0005, max_area=0.80, root_ground=False,
+            fringe_r=4, ink_delta=0.04,
+        )
+        self.assertTrue((out[10:65, 10:60] == 2).all())
+        self.assertTrue((out[20:45, 61:64] == 2).all())
+        self.assertGreater(info["fringe_px"], 0)
+
+
+class LdiThinOcclusionTest(unittest.TestCase):
+    def test_thin_needle_border_demoted_to_overlap(self):
+        h, w = 80, 160
+        depth = np.full((h, w), 0.35, np.float32)
+        labels = np.ones((h, w), np.int32)
+        labels[:10, :] = 0
+        depth[:10, :] = 0.10
+        depth[30:55, 20:50] = 0.85
+        labels[30:55, 20:50] = 2
+        depth[40, 120:130] = 0.85
+        labels[40, 120:130] = 2
+        sheets = ldi_layers.extract_zone_ldi_sheets(
+            depth, labels, num_layers=3, thresholds=[0.0, 0.25, 0.6, 1.0001],
+            occ_thresh=0.055, max_parallax_px=24,
+        )
+        mid = sheets[1]
+        self.assertGreater(int(mid.inpaint_mask[30:55, 20:50].sum()), 0)
+        self.assertEqual(int(mid.inpaint_mask[35:46, 115:135].sum()), 0)
+        self.assertGreater(int(mid.cont_overlap_mask[35:46, 115:135].sum()), 0)
+        self.assertGreater(mid.major_occ_px, 0)
+        self.assertGreater(mid.thin_occ_px, 0)
+
+
+class FoliageDepthTest(unittest.TestCase):
+    def test_flattens_canopy_depth_jitter(self):
+        h, w = 80, 120
+        rgb = np.full((h, w, 3), 230, np.uint8)
+        sem = np.zeros((h, w), np.int32)
+        y0, y1, x0, x1 = 15, 60, 20, 80
+        rgb[y0:y1, x0:x1] = 45
+        sem[y0:y1, x0:x1] = 3
+        rgb[25:45, 82:86] = 40
+        sem[25:45, 82:86] = 4
+        depth = np.full((h, w), 0.35, np.float32)
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        depth[y0:y1, x0:x1] = 0.75 + 0.15 * ((yy + xx) % 2).astype(np.float32)
+        out, info = depth_engine.stabilize_foliage_depth(depth, rgb, sem)
+        self.assertLess(float(out[y0:y1, x0:x1].std()), float(depth[y0:y1, x0:x1].std()))
+        self.assertLess(info["after_lap"], info["before_lap"])
+        self.assertGreater(info["tree_px"], (y1 - y0) * (x1 - x0))
+        self.assertAlmostEqual(float(out[70, 110]), 0.35, places=5)
 
 
 if __name__ == "__main__":

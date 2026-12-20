@@ -38,7 +38,7 @@ from ..completion.inpaint import LaMaInpainter, traditional_inpaint_color
 from ..rendering.alpha import bleed_alpha_edges
 from ..core.frame_utils import _compute_zones, _fit_multiple8, _layer_label, _save_gray, _save_rgb, _save_rgba
 from ..completion.superres import extract_high_freq_detail, generate_xuan_paper_grain
-from ..depth.engine import run_depth_engine
+from ..depth.engine import run_depth_engine, stabilize_foliage_depth
 from ..layering.labels import build_layering_labels, render_color_blocks
 from ..depth.fusion import prepare_layering_depth
 from ..layering.ldi import extract_zone_ldi_sheets
@@ -152,6 +152,14 @@ def run_scene_pipeline(
         sky_hard=sky_hard_ref,
         num_layers=k_layers,
     )
+    # Render-only canopy depth smoothing after labels are fixed: keeps tree layer geometry flat
+    # without perturbing global depth normalization or the layer assignment.
+    t_fol = time.perf_counter()
+    depth_render_ref, foliage_meta = stabilize_foliage_depth(
+        depth_fused_ref, dres["ref_rgb"], sem_ref, label_map=global_labels_ref
+    )
+    depth_fusion_meta["foliage_depth"] = foliage_meta
+    timings["foliage_stabilize_s"] = round(time.perf_counter() - t_fol, 3)
     if isinstance(ldi_meta, dict):
         ldi_meta["depth_fusion"] = depth_fusion_meta
     timings["ldi_global_s"] = round(time.perf_counter() - t_ldi, 3)
@@ -187,7 +195,7 @@ def run_scene_pipeline(
         ry0 = int(round(zdef["v0"] * ref_h))
         ry1 = max(ry0 + 8, int(round(zdef["v1"] * ref_h)))
 
-        z_depth = cv2.resize(depth_fused_ref[ry0:ry1, rx0:rx1], (bw, bh), interpolation=cv2.INTER_AREA if (rx1 - rx0) > bw else cv2.INTER_CUBIC)
+        z_depth = cv2.resize(depth_render_ref[ry0:ry1, rx0:rx1], (bw, bh), interpolation=cv2.INTER_AREA if (rx1 - rx0) > bw else cv2.INTER_CUBIC)
         z_sem = cv2.resize(sem_ref[ry0:ry1, rx0:rx1], (bw, bh), interpolation=cv2.INTER_NEAREST)
         z_labels = cv2.resize(global_labels_ref[ry0:ry1, rx0:rx1].astype(np.int32), (bw, bh), interpolation=cv2.INTER_NEAREST)
         z_water = cv2.resize(water_global_ref[ry0:ry1, rx0:rx1], (bw, bh), interpolation=cv2.INTER_LINEAR)
@@ -350,6 +358,8 @@ def run_scene_pipeline(
                         "depthMean": round(sh.depth_mean, 4),
                         "coverage": round(float(sh.visible_mask.mean()), 4),
                         "inpaintCoverage": sh.occ_coverage,
+                        "majorOcclusionPx": int(getattr(sh, "major_occ_px", 0)),
+                        "thinOcclusionPx": int(getattr(sh, "thin_occ_px", 0)),
                         "oursTexture": ours_file,
                         "tradTexture": trad_file,
                         "depthTexture": depth_file,
@@ -469,5 +479,11 @@ def run_scene_pipeline(
     }
 
     (out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        from ..export.web import write_index
+
+        write_index(out_dir.parent)
+    except Exception as exc:
+        logger.warning("[web] 场景索引更新失败：%s", exc)
     notify("done", 1.0, f"v8 预处理完成（总耗时 {timings['total_s']:.1f}s，峰值显存 {peak_vram_mb:.0f} MB）")
     return manifest

@@ -66,6 +66,8 @@ class LDISheet:
     layer_depth: np.ndarray         # float32 (H, W) [0..1] true continuous depth + safe outward ext
     synth_mask_soft: np.ndarray     # float32 (H, W) [0..1] where RGB is synthesized (not original)
     occ_coverage: float             # fraction of pixels needing Type-2 inpainting
+    major_occ_px: int = 0           # occlusion border pixels kept as Type-2 hidden-band boundaries
+    thin_occ_px: int = 0            # needle/fragment border pixels demoted to Type-1 feathered overlap
 
 
 def _nearest_extrapolate_float(values: np.ndarray, valid_mask: np.ndarray, max_dist: int = 20) -> np.ndarray:
@@ -136,6 +138,39 @@ def compute_true_occlusion_edges(depth: np.ndarray, occ_thresh: float = 0.058, k
     dmin = cv2.erode(depth, k)
     jump = (dmax - dmin).astype(np.float32)
     return jump >= float(occ_thresh), jump
+
+
+def filter_major_occlusion_border(
+    occ_border: np.ndarray,
+    near_mask: np.ndarray,
+    thick_radius: int = 2,
+    min_area_frac: float = 0.0002,
+    min_px_abs: int = 8,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Keep Type-2 occlusion borders on thick occluders; demote needle-scale fragments to Type-1 overlap."""
+    occ = occ_border.astype(bool)
+    if not occ.any():
+        return np.zeros_like(occ), np.zeros_like(occ)
+    near = near_mask > 0
+    major_near = near
+    if thick_radius > 0:
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(thick_radius) + 1, 2 * int(thick_radius) + 1))
+        major_near = cv2.morphologyEx(near.astype(np.uint8), cv2.MORPH_OPEN, k) > 0
+        if not major_near.any():
+            k1 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+            major_near = cv2.morphologyEx(near.astype(np.uint8), cv2.MORPH_OPEN, k1) > 0
+    if not major_near.any():
+        return np.zeros_like(occ), occ
+    kd = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    major = occ & (cv2.dilate(major_near.astype(np.uint8), kd) > 0)
+    h, w = occ.shape
+    min_px = max(int(min_px_abs), int(round(float(min_area_frac) * h * w)))
+    n, cc, st, _ = cv2.connectedComponentsWithStats(major.astype(np.uint8), connectivity=8)
+    keep = np.zeros_like(occ)
+    for cid in range(1, n):
+        if int(st[cid, cv2.CC_STAT_AREA]) >= min_px:
+            keep |= cc == cid
+    return keep, occ & ~keep
 
 
 def choose_ldi_thresholds(
@@ -287,6 +322,9 @@ def extract_zone_ldi_sheets(
     occ_thresh: float = 0.055,
     max_parallax_px: int = 58,
     cont_overlap_px: int = 12,
+    occ_min_thick_r: int = 2,
+    occ_min_border_frac: float = 0.0002,
+    thin_overlap_px: int = 4,
 ) -> List[LDISheet]:
     """
     Constructs the exact v8 LDI sheets for a single zone from its true continuous depth `depth`
@@ -327,6 +365,8 @@ def extract_zone_ldi_sheets(
                 l0_d = np.where(vis > 0, np.clip(depth, 0.010, 0.08), 0.015).astype(np.float32)
                 layer_depth = cv2.GaussianBlur(l0_d, (0, 0), 2.5)
             synth_soft = cv2.GaussianBlur(inpaint_mask.astype(np.float32), (0, 0), 1.5)
+            major_occ_px = 0
+            thin_occ_px = 0
         else:
             # Find border strip on `above` directly touching `vis`
             vis_dil = cv2.dilate(vis, k_border) > 0
@@ -337,7 +377,12 @@ def extract_zone_ldi_sheets(
             d_far_local = cv2.erode(np.where(vis > 0, depth, 1.0).astype(np.float32), k5)
             border_jump = np.where(above_border, np.maximum(0.0, d_near_local - d_far_local), 0.0).astype(np.float32)
 
-            occ_border = above_border & (border_jump >= float(occ_thresh))
+            occ_border_raw = above_border & (border_jump >= float(occ_thresh))
+            occ_border, thin_border = filter_major_occlusion_border(
+                occ_border_raw, above, thick_radius=occ_min_thick_r, min_area_frac=occ_min_border_frac
+            )
+            major_occ_px = int(occ_border.sum())
+            thin_occ_px = int(thin_border.sum())
             cont_border = above_border & (~occ_border)
 
             # ---- Type-2 True Occlusion Hidden Band (angle-bounded, proportional to local ΔD!) ----
@@ -371,6 +416,15 @@ def extract_zone_ldi_sheets(
             else:
                 cont_overlap = np.zeros((h, w), dtype=np.uint8)
 
+            # Thin needle/twig occlusion borders are too small for clean inpainting: demote them to
+            # feathered Type-1 real-pixel overlap so no fragmented hidden band is generated.
+            thin_zone = np.zeros((h, w), dtype=np.uint8)
+            if thin_border.any() and thin_overlap_px > 0:
+                kt = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(thin_overlap_px) + 1, 2 * int(thin_overlap_px) + 1))
+                thin_zone = ((cv2.dilate(thin_border.astype(np.uint8), kt) > 0) & (above > 0) & (inpaint_mask == 0)).astype(np.uint8)
+                if thin_zone.any():
+                    cont_overlap = np.maximum(cont_overlap, thin_zone)
+
             # ---- True Continuous Layer Depth Map ----
             # 1. Exact original depth on `vis` and `cont_overlap`
             known_d_mask = (vis > 0) | (cont_overlap > 0)
@@ -398,6 +452,9 @@ def extract_zone_ldi_sheets(
             d_sup_local = cv2.dilate(np.where(sup_u8 > 0, depth, 0.0).astype(np.float32), k5)
             d_bel_local = cv2.erode(np.where(below > 0, depth, 1.0).astype(np.float32), k5)
             is_cont_outer = below_adj & ((d_sup_local - d_bel_local) < float(occ_thresh))
+            if thin_zone.any():
+                thin_soft = cv2.dilate(thin_zone.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+                is_cont_outer = is_cont_outer | (thin_soft & (sup_u8 > 0))
             is_cont_zone = cv2.dilate(is_cont_outer.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(np.float32)
             is_cont_zone = cv2.GaussianBlur(is_cont_zone, (0, 0), 2.0)
 
@@ -438,6 +495,8 @@ def extract_zone_ldi_sheets(
                 layer_depth=layer_depth,
                 synth_mask_soft=synth_soft,
                 occ_coverage=round(float(inpaint_mask.mean()), 4),
+                major_occ_px=major_occ_px,
+                thin_occ_px=thin_occ_px,
             )
         )
 

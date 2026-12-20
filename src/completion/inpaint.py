@@ -4,6 +4,7 @@ import gc
 import logging
 import os
 import urllib.request
+from pathlib import Path
 from typing import Tuple
 
 import cv2
@@ -113,7 +114,16 @@ class LaMaInpainter:
         try:
             local_weight = self._ensure_lama_weight()
             if local_weight:
-                os.environ["LAMA_MODEL"] = local_weight
+                load_path = local_weight
+                if not str(Path(local_weight).resolve()).isascii():
+                    # torch.jit.load on Windows fails on non-ASCII absolute paths; relative ASCII paths work.
+                    try:
+                        rel = os.path.relpath(Path(local_weight).resolve(), Path.cwd())
+                        if not rel.startswith("..") and rel.isascii():
+                            load_path = rel
+                    except ValueError:
+                        pass
+                os.environ["LAMA_MODEL"] = load_path
             from simple_lama_inpainting import SimpleLama
 
             logger.info("Loading LaMa inpainting model on %s", self.config.device)

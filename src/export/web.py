@@ -276,6 +276,7 @@ def write_index(out_root: Path) -> list[dict]:
             continue
         entries.append({
             "id": m.get("id", mpath.parent.name),
+            "path": mpath.parent.name,
             "title": m.get("title", mpath.parent.name),
             "subtitle": m.get("subtitle", ""),
             "cover": f"{mpath.parent.name}/{m.get('overview', {}).get('image', 'overview.jpg')}",

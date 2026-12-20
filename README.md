@@ -38,13 +38,14 @@
 │   ├── export/                     #   web manifest & assets
 │   └── workflow/                   #   runner / scene / pipeline（生产处理入口）
 ├── tests/                          # CPU 单元测试（合成图，无需权重）
+├── web/                            # Vite + Three.js 纯静态前端
 ├── configs/defaults.json           # 默认参数与环境变量快照
 ├── .github/workflows/ci.yml
 ├── .gitignore / README.md / pyproject.toml / requirements.txt
-└── experiments/                    # 本地实验脚本/数据/参考库/文档/前端占位（gitignored）
+└── experiments/                    # 本地实验脚本/数据/参考库/文档（gitignored）
 ```
 
-> 根目录独立文件仅保留 `.gitignore`、`README.md`、`pyproject.toml`、`requirements.txt`；实验脚本、数据、参考库、设计文档与前端占位统一放在本地 `experiments/`，与生成产物 `outputs/`、模型权重 `models/` 一样不纳入版本管理。
+> 根目录独立文件仅保留 `.gitignore`、`README.md`、`pyproject.toml`、`requirements.txt`；实验脚本、数据、参考库与设计文档统一放在本地 `experiments/`，与生成产物 `outputs/`、模型权重 `models/` 一样不纳入版本管理。
 
 ## 快速开始
 
@@ -84,6 +85,22 @@ python -m src.workflow.scene \
 python -m src.workflow.pipeline path/to/painting.jpg --out outputs/xishan_large
 ```
 
+### 4. 前端
+
+Vite + Three.js 纯静态前端，直接读取 `outputs/scenes`：
+
+```bash
+cd web
+npm install
+npm run dev          # http://localhost:5173，自动托管 ../outputs/scenes
+npm run build        # 产物在 web/dist/
+npm run preview      # http://localhost:4173，自动托管 ../outputs/scenes
+```
+
+- 场景索引为 `/assets/scenes/index.json`：场景管线结束时会自动更新 `outputs/scenes/index.json`，开发/预览服务器也会实时生成。
+- 前端仅读取 `/assets/scenes/index.json`、`/assets/scenes/<scene_id>/manifest.json` 及场景静态资产，不依赖后端 API。
+- 支持 `?scene=<scene_id>` 直接打开指定场景；独立静态部署时将 `outputs/scenes` 映射或复制到站点 `/assets/scenes` 即可。
+
 环境变量（默认值见 `configs/defaults.json`）：
 
 | 变量 | 默认 | 说明 |
@@ -119,7 +136,7 @@ python tests/colorblocks.py --image path/to/painting.jpg --out outputs/demo_colo
 - 全量 SDXL+UHD 在本机 16GB 内存下不稳定，建议 `--no-sd` 或更大内存环境。
 - 真实古画需先裁画心/屏蔽装裱边并处理大面积留白，当前默认在生成图上表现最佳。
 - 低纹理雾/湖场景（如 n03/n05/n06/n10）的大矩形色块与直边仍未完全消除。
-- Three.js 前端尚未实现；设计资料与占位目录保存在本地 `experiments/web/` 与 `experiments/docs/`。
+- 前端为纯静态场景浏览，仅保留场景加载、视图/渲染、左右对照、氛围、运镜与录制；在线提交新图需另行提供处理后端并生成场景目录。
 
 ## 许可
 

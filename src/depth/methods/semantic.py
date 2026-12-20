@@ -155,7 +155,12 @@ def predict_clpd_semantics(
     """
     t0 = time.perf_counter()
     h, w = rgb.shape[:2]
-    ckpt_dir = Path(model_dir) if model_dir else default_clpd_model_dir()
+    if model_dir:
+        ckpt_dir = Path(model_dir)
+    elif config is not None:
+        ckpt_dir = Path(config.models_dir) / "clpd-segformer-b5"
+    else:
+        ckpt_dir = default_clpd_model_dir()
     if not is_clpd_model_ready(ckpt_dir):
         logger.warning("CLPD SegFormer-B5 weights not found at %s; using heuristic fallback", ckpt_dir)
         sem = _heuristic_clpd_fallback(rgb)

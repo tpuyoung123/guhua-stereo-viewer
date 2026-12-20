@@ -1101,6 +1101,143 @@ def refine_fine_ink_branches(
     return out.astype(np.float32)
 
 
+def build_tree_ink_support(
+    rgb: np.ndarray,
+    sem: np.ndarray,
+    close_r: int = 6,
+    fringe_r: int = 10,
+    ink_delta: float = 0.045,
+) -> np.ndarray:
+    """CLPD tree mask plus nearby dark ink fringe (needles/twigs missed by the semantic parser)."""
+    raw = sem == ID_TREES
+    if not raw.any():
+        return np.zeros(raw.shape, dtype=bool)
+    if fringe_r > 0:
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+        kf = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(fringe_r) + 1, 2 * int(fringe_r) + 1))
+        local_bg = cv2.GaussianBlur(cv2.dilate(gray, kf), (0, 0), max(2.0, fringe_r * 0.5))
+        dark = (local_bg - gray) > float(ink_delta)
+    else:
+        dark = None
+    if close_r > 0:
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(close_r) + 1, 2 * int(close_r) + 1))
+        closed = cv2.morphologyEx(raw.astype(np.uint8), cv2.MORPH_CLOSE, k) > 0
+    else:
+        closed = raw
+    support = raw.copy()
+    if dark is not None:
+        near = cv2.distanceTransform((~closed).astype(np.uint8), cv2.DIST_L2, 5) <= float(fringe_r)
+        support |= near & dark
+    return support
+
+
+def stabilize_foliage_depth(
+    depth_ref: np.ndarray,
+    rgb_ref: np.ndarray,
+    sem_ref: np.ndarray,
+    label_map: np.ndarray | None = None,
+    close_r: int = 6,
+    fringe_r: int = 10,
+    ink_delta: float = 0.045,
+    smooth_sigma: float = 9.0,
+    layer_radius: int = 20,
+) -> Tuple[np.ndarray, Dict]:
+    """Flatten per-needle depth jitter inside tree canopies while keeping a gentle canopy gradient.
+    When label_map is provided, the flattened support also covers enclosed tree holes and same-layer
+    pixels near the tree footprint so locked tree layers have no sharp internal depth cliffs."""
+    raw = sem_ref == ID_TREES
+    if not raw.any():
+        return depth_ref.copy(), {"tree_px": 0, "comps": 0, "before_lap": 0.0, "after_lap": 0.0}
+    h, w = raw.shape
+    if close_r > 0:
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(close_r) + 1, 2 * int(close_r) + 1))
+        closed = cv2.morphologyEx(raw.astype(np.uint8), cv2.MORPH_CLOSE, k) > 0
+    else:
+        closed = raw
+    # Fill enclosed gaps inside the closed tree silhouette.
+    n_inv, cc_inv, _, _ = cv2.connectedComponentsWithStats((~closed).astype(np.uint8), connectivity=4)
+    border_ids = set(np.unique(np.concatenate([cc_inv[0, :], cc_inv[-1, :], cc_inv[:, 0], cc_inv[:, -1]])).tolist())
+    holes = np.zeros((h, w), dtype=bool)
+    for hid in range(1, n_inv):
+        if hid not in border_ids:
+            holes |= cc_inv == hid
+    envelope = closed | holes
+    dark = None
+    if fringe_r > 0:
+        gray = cv2.cvtColor(rgb_ref, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+        kf = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(fringe_r) + 1, 2 * int(fringe_r) + 1))
+        local_bg = cv2.GaussianBlur(cv2.dilate(gray, kf), (0, 0), max(2.0, fringe_r * 0.5))
+        dark = (local_bg - gray) > float(ink_delta)
+    dist_env = cv2.distanceTransform((~envelope).astype(np.uint8), cv2.DIST_L2, 5)
+    fringe = ((dist_env <= float(fringe_r)) & dark) if (dark is not None and fringe_r > 0) else np.zeros_like(raw)
+    # Assign every pixel to its nearest CLPD tree component so separate trees never share a depth target.
+    _, cc, _, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
+    _, lbl = cv2.distanceTransformWithLabels((~closed).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    ys, xs = np.nonzero(closed)
+    comp_of_closed = cc[ys, xs]
+    idx = np.clip(lbl - 1, 0, len(ys) - 1)
+    comp_map = np.where(closed, cc, comp_of_closed[idx])
+    if label_map is not None and label_map.shape == raw.shape:
+        support = np.zeros((h, w), dtype=bool)
+        for cid in np.unique(cc[closed]):
+            if int(cid) <= 0:
+                continue
+            comp_region = comp_map == cid
+            tm = raw & comp_region
+            vals = label_map[tm] if tm.any() else label_map[closed & comp_region]
+            if vals.size == 0:
+                continue
+            target = int(np.bincount(vals.astype(np.int32)).argmax())
+            near_zone = (dist_env <= float(layer_radius)) & comp_region & (label_map == target)
+            support |= comp_region & (envelope | fringe | near_zone) & (label_map == target)
+    else:
+        support = envelope | fringe
+    if int(support.sum()) < 128:
+        return depth_ref.copy(), {"tree_px": int(support.sum()), "comps": 0, "before_lap": 0.0, "after_lap": 0.0}
+
+    out = depth_ref.astype(np.float32).copy()
+    inner = cv2.erode(support.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    lap_before = np.abs(cv2.Laplacian(out, cv2.CV_32F, ksize=1))
+    total_px = 0
+    comps = 0
+    pad = int(np.ceil(3.0 * float(smooth_sigma)))
+    for cid in np.unique(comp_map[support]):
+        if int(cid) <= 0:
+            continue
+        m = support & (comp_map == cid)
+        if int(m.sum()) < 64:
+            continue
+        my, mx = np.nonzero(m)
+        y0, y1 = max(0, int(my.min()) - pad), min(h, int(my.max()) + pad + 1)
+        x0, x1 = max(0, int(mx.min()) - pad), min(w, int(mx.max()) + pad + 1)
+        sub_m = m[y0:y1, x0:x1].astype(np.float32)
+        sub_d = out[y0:y1, x0:x1]
+        num = cv2.GaussianBlur(sub_d * sub_m, (0, 0), float(smooth_sigma))
+        den = cv2.GaussianBlur(sub_m, (0, 0), float(smooth_sigma))
+        smooth = num / np.maximum(den, 1e-5)
+        tree_core = raw & (comp_map == cid)
+        if int(tree_core.sum()) < 32:
+            tree_core = closed & (comp_map == cid)
+        med = float(np.median(out[tree_core]))
+        delta = np.clip(smooth - med, -0.06, 0.06)
+        flat = med + 0.35 * delta
+        sub_d[sub_m > 0.5] = flat[sub_m > 0.5]
+        total_px += int(m.sum())
+        comps += 1
+    lap_after = np.abs(cv2.Laplacian(out, cv2.CV_32F, ksize=1))
+    measure = inner if int(inner.sum()) >= 64 else support
+    info = {
+        "tree_px": int(total_px),
+        "comps": int(comps),
+        "smooth_sigma": float(smooth_sigma),
+        "layer_radius": int(layer_radius),
+        "label_aware": bool(label_map is not None and label_map.shape == raw.shape),
+        "before_lap": round(float(lap_before[measure].mean()), 5),
+        "after_lap": round(float(lap_after[measure].mean()), 5),
+    }
+    return np.clip(out, 0.0, 1.0).astype(np.float32), info
+
+
 # ---------------------------------------------------------------------------
 # Full Stage 1 Entry Point
 # ---------------------------------------------------------------------------

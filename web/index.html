@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#111314" />
+    <title>古画立体浏览</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%239c3d32'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-size='16' fill='%23f7f2e8' font-family='serif'%3E绘%3C/text%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <header id="top-bar" class="top-bar ui-chrome">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">绘</span>
+          <div class="brand-copy">
+            <h1 id="scene-title">古画立体浏览</h1>
+            <p id="scene-subtitle">正在载入山水画卷</p>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <div class="segmented" role="group" aria-label="拖拽模式">
+            <button id="btn-mode-pan" class="segmented-btn is-active" type="button">平移</button>
+            <button id="btn-mode-orbit" class="segmented-btn" type="button">旋转</button>
+          </div>
+
+          <div class="scene-picker">
+            <label class="sr-only" for="scene-select">切换场景</label>
+            <select id="scene-select" aria-label="切换场景"></select>
+          </div>
+
+          <span class="top-divider" aria-hidden="true"></span>
+
+          <button id="btn-cinema" class="text-btn" type="button" title="隐藏界面 (H)">纯净</button>
+          <button id="btn-record" class="text-btn record-btn" type="button" title="录制画布 60FPS">
+            <span class="record-dot" aria-hidden="true"></span>
+            <span id="record-label">录制</span>
+          </button>
+        </div>
+      </header>
+
+      <main id="stage-wrap">
+        <canvas id="gl-canvas" aria-label="古画三维视差画布"></canvas>
+
+        <div id="scroll-curtain" class="scroll-curtain hidden" aria-hidden="true">
+          <div class="curtain-half left"></div>
+          <div class="curtain-half right"></div>
+          <div class="curtain-badge">
+            <span class="curtain-seal">入画</span>
+            <span id="curtain-title" class="curtain-title"></span>
+          </div>
+        </div>
+
+        <div id="split-overlay" class="split-overlay hidden">
+          <div id="split-line" class="split-line">
+            <div class="split-handle" title="拖动对照">⇄</div>
+          </div>
+          <div id="split-label-left" class="split-label left"></div>
+          <div id="split-label-right" class="split-label right"></div>
+        </div>
+
+        <div id="minimap-dock" class="minimap-dock ui-chrome hidden">
+          <div class="minimap-head">
+            <span class="minimap-title">卷轴导航</span>
+            <div id="zone-pills" class="zone-pills"></div>
+          </div>
+          <div id="minimap-track" class="minimap-track">
+            <img id="minimap-img" alt="场景缩略图" draggable="false" />
+            <div id="minimap-zones" class="minimap-zones"></div>
+            <div id="minimap-viewport" class="minimap-viewport"></div>
+          </div>
+        </div>
+
+        <div id="cinema-hint" class="cinema-hint hidden">按 H 退出纯净模式</div>
+
+        <div id="loading-mask" class="loading-mask">
+          <div class="loading-box">
+            <span class="loading-mark" aria-hidden="true">墨</span>
+            <p id="loading-text">正在载入场景</p>
+            <div class="loading-line" aria-hidden="true"></div>
+          </div>
+        </div>
+      </main>
+
+      <aside id="control-panel" class="control-panel ui-chrome" aria-label="浏览控制">
+        <button
+          id="btn-toggle-panel"
+          class="panel-toggle"
+          type="button"
+          aria-label="收起控制面板"
+          aria-expanded="true"
+        >
+          ›
+        </button>
+
+        <div class="panel-body">
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>视图</h2>
+            </div>
+            <div class="chip-grid cols-3" id="view-mode-btns">
+              <button class="chip is-active" data-view="0" type="button">立体</button>
+              <button class="chip" data-view="1" type="button">原画</button>
+              <button class="chip" data-view="2" type="button">水墨</button>
+              <button class="chip" data-view="3" type="button">伪彩</button>
+              <button class="chip" data-view="5" type="button">语义</button>
+              <button class="chip chip-quiet" data-action="reset" type="button">复位</button>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>立体表现</h2>
+              <span id="layer-k-badge" class="badge">3 层</span>
+            </div>
+            <div class="chip-grid cols-2" id="render-style-btns">
+              <button class="chip is-active" data-rstyle="3" type="button" title="连续真深度 LDI">真深度 LDI</button>
+              <button class="chip" data-rstyle="1" type="button" title="分层卡片视差">分层卡片</button>
+              <button class="chip" data-rstyle="2" type="button" title="离散深度槽">2.5D 分层</button>
+              <button class="chip" data-rstyle="0" type="button" title="单层连续浮雕">单层浮雕</button>
+            </div>
+
+            <div class="slider-row">
+              <label for="rng-gap">层间微距</label>
+              <input id="rng-gap" type="range" min="0" max="0.40" step="0.01" value="0.00" />
+              <em id="val-gap">0.00</em>
+            </div>
+            <div class="slider-row">
+              <label for="rng-local-relief">层内浮雕</label>
+              <input id="rng-local-relief" type="range" min="0" max="1" step="0.02" value="0.45" />
+              <em id="val-local-relief">45%</em>
+            </div>
+            <div class="slider-row">
+              <label for="rng-depth">立体深度</label>
+              <input id="rng-depth" type="range" min="0.12" max="0.75" step="0.01" value="0.44" />
+              <em id="val-depth">0.44</em>
+            </div>
+            <div class="slider-row">
+              <label for="rng-explode">爆炸分层</label>
+              <input id="rng-explode" type="range" min="0" max="0.55" step="0.01" value="0" />
+              <em id="val-explode">0%</em>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>画面质感</h2>
+            </div>
+            <div class="switch-grid">
+              <label class="switch">
+                <input id="chk-sr" type="checkbox" checked />
+                <span class="switch-ui" aria-hidden="true"></span>
+                <span>超清细节</span>
+              </label>
+              <label class="switch">
+                <input id="chk-water" type="checkbox" checked />
+                <span class="switch-ui" aria-hidden="true"></span>
+                <span>水面微光</span>
+              </label>
+              <label class="switch">
+                <input id="chk-aerial" type="checkbox" />
+                <span class="switch-ui" aria-hidden="true"></span>
+                <span>空气透视</span>
+              </label>
+              <label class="switch">
+                <input id="chk-mist" type="checkbox" />
+                <span class="switch-ui" aria-hidden="true"></span>
+                <span>层间云雾</span>
+              </label>
+              <label class="switch">
+                <input id="chk-hover" type="checkbox" checked />
+                <span class="switch-ui" aria-hidden="true"></span>
+                <span>微视差跟随</span>
+              </label>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>左右对照</h2>
+              <label class="switch compact">
+                <input id="chk-split" type="checkbox" />
+                <span class="switch-ui" aria-hidden="true"></span>
+                <span>开启</span>
+              </label>
+            </div>
+            <div id="split-selectors" class="split-selectors hidden">
+              <label class="field">
+                <span>左侧</span>
+                <select id="sel-left" class="select sm"></select>
+              </label>
+              <label class="field">
+                <span>右侧</span>
+                <select id="sel-right" class="select sm"></select>
+              </label>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>运镜</h2>
+              <button id="btn-stop-cine" class="link-btn" type="button" disabled>停止</button>
+            </div>
+            <div class="chip-grid cols-3" id="cine-btns">
+              <button class="chip" data-cine="scroll_intro" type="button">长卷漫游</button>
+              <button class="chip" data-cine="wide_parallax" type="button">大角度视差</button>
+              <button class="chip" data-cine="explode_growth" type="button">分层显影</button>
+            </div>
+          </section>
+        </div>
+      </aside>
+
+      <footer id="bottom-bar" class="status-bar ui-chrome">
+        <span class="status-item"><strong id="t-fps">60</strong> FPS</span>
+        <span class="status-sep" aria-hidden="true"></span>
+        <span class="status-item">视角 <strong id="t-angle">0.0° / 0.0°</strong></span>
+        <span class="status-sep" aria-hidden="true"></span>
+        <span class="status-item">缩放 <strong id="t-zoom">1.00×</strong></span>
+        <span class="status-sep" aria-hidden="true"></span>
+        <span id="t-hint" class="status-hint">左键平移 · 右键旋转 · 双击复位</span>
+      </footer>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

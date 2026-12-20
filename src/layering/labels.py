@@ -170,8 +170,10 @@ TREE_BG_FRAC = 0.5         # required fraction of gap-region pixels with depth <
 CLPD_TREE_VOTE = True      # whole-tree layer vote with CLPD ID_TREES=3 when sem_map is provided
 CLPD_TREE_CLOSE_R = 4      # morphological closing radius at graph-cut work resolution
 CLPD_TREE_MIN_AREA = 0.0005
-CLPD_TREE_MAX_AREA = 0.20
+CLPD_TREE_MAX_AREA = 0.80  # allow dominant foreground trees (previously 0.20 skipped large pine canopies)
 CLPD_TREE_UNIT_FRAC = 0.5
+CLPD_TREE_FRINGE_R = 6          # work-px radius around tree mask for adopting dark ink fringe
+CLPD_TREE_INK_DELTA = 0.045     # luminance drop vs local bright backdrop to classify ink fringe
 CLPD_TREE_ROOT_GROUND = True
 CLPD_TREE_ROOT_BAND = 0.20
 CLPD_TREE_GROUND_GAP = 0.015
@@ -725,23 +727,39 @@ def _root_ground_strip(sem, out, y0, y1, x0, x1, min_px):
     return target, float(c.max() / max(cnt, 1)), (x0, x1, y0, y1, gm), cnt
 
 
+def _tree_ink_dark_mask(bgr: np.ndarray, fringe_r: int = 6, ink_delta: float = 0.045) -> np.ndarray | None:
+    """Dark ink strokes (needles/twigs) contrasted against the local bright paper/sky envelope."""
+    if fringe_r <= 0:
+        return None
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+    kf = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(fringe_r) + 1, 2 * int(fringe_r) + 1))
+    local_bg = cv2.GaussianBlur(cv2.dilate(gray, kf), (0, 0), max(1.5, fringe_r * 0.5))
+    return (local_bg - gray) > float(ink_delta)
+
+
 def apply_clpd_tree_vote(labels: np.ndarray, sem: np.ndarray, depth: np.ndarray, um: np.ndarray | None = None,
                          mode: str = "majority", close_r: int = 4, min_area: float = 0.0005,
-                         max_area: float = 0.20, unit_frac: float = 0.5,
+                         max_area: float = 0.80, unit_frac: float = 0.5,
                          root_ground: bool | None = None, root_band: float | None = None,
-                         ground_gap: float | None = None, ground_min: float | None = None):
+                         ground_gap: float | None = None, ground_min: float | None = None,
+                         bgr: np.ndarray | None = None, fringe_r: int | None = None,
+                         ink_delta: float | None = None):
     """Whole-tree layer vote using CLPD ID_TREES=3 components (closing connects leaf gaps).
-    Tree pixels, attached units, and the ground strip directly beneath the root are moved to the same layer."""
+    Tree pixels, attached units, nearby dark ink needle fringe, and the ground strip directly
+    beneath the root are moved to the same layer."""
     rg = CLPD_TREE_ROOT_GROUND if root_ground is None else bool(root_ground)
     rb = CLPD_TREE_ROOT_BAND if root_band is None else float(root_band)
     gg = CLPD_TREE_GROUND_GAP if ground_gap is None else float(ground_gap)
     gm_frac = CLPD_TREE_GROUND_MIN if ground_min is None else float(ground_min)
+    fr = CLPD_TREE_FRINGE_R if fringe_r is None else int(fringe_r)
+    idelta = CLPD_TREE_INK_DELTA if ink_delta is None else float(ink_delta)
     h, w = labels.shape
     N = h * w
     raw_tree = (sem == 3)
     if not raw_tree.any():
         return labels.copy(), {"comps": 0, "changed_px": 0, "tiny": 0, "big": 0,
-                               "root_anchored": 0, "root_shifted": 0, "ground_px": 0}
+                               "root_anchored": 0, "root_shifted": 0, "ground_px": 0,
+                               "tree_holes_filled": 0, "tree_hole_px": 0, "fringe_px": 0}
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(close_r) + 1, 2 * int(close_r) + 1))
     closed = cv2.morphologyEx(raw_tree.astype(np.uint8), cv2.MORPH_CLOSE, k) if close_r > 0 else raw_tree.astype(np.uint8)
     ncc, cc, stats, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
@@ -752,8 +770,9 @@ def apply_clpd_tree_vote(labels: np.ndarray, sem: np.ndarray, depth: np.ndarray,
     out = labels.copy()
     comps = tiny = big = changed_px = 0
     root_anchored = root_shifted = ground_px = 0
-    tree_holes_filled = tree_hole_px = 0
+    tree_holes_filled = tree_hole_px = fringe_px = 0
     min_ground_px = max(16, int(round(gm_frac * N)))
+    dark_mask = _tree_ink_dark_mask(bgr, fr, idelta) if (bgr is not None and fr > 0) else None
     for cid in range(1, ncc):
         x0, y0 = int(stats[cid, cv2.CC_STAT_LEFT]), int(stats[cid, cv2.CC_STAT_TOP])
         bw, bh = int(stats[cid, cv2.CC_STAT_WIDTH]), int(stats[cid, cv2.CC_STAT_HEIGHT])
@@ -857,11 +876,25 @@ def apply_clpd_tree_vote(labels: np.ndarray, sem: np.ndarray, depth: np.ndarray,
             changed_px += int((gsub[gmask] != target).sum())
             gsub[gmask] = target
             ground_px += int(gmask.sum())
+        if dark_mask is not None:
+            ex0, ey0 = max(0, x0 - fr), max(0, y0 - fr)
+            ex1, ey1 = min(w, x0 + bw + fr), min(h, y0 + bh + fr)
+            seed = cc[ey0:ey1, ex0:ex1] == cid
+            dist = cv2.distanceTransform((~seed).astype(np.uint8), cv2.DIST_L2, 5)
+            cand = (dist <= float(fr)) & dark_mask[ey0:ey1, ex0:ex1] & (~seed)
+            if cand.any():
+                # Architectural outlines near trees keep their own semantic lock.
+                cand &= ~np.isin(sem[ey0:ey1, ex0:ex1], (5, 8, 9, 11))
+                if cand.any():
+                    osub = out[ey0:ey1, ex0:ex1]
+                    changed_px += int((osub[cand] != target).sum())
+                    osub[cand] = target
+                    fringe_px += int(cand.sum())
         comps += 1
     return out.astype(np.int32), {"comps": int(comps), "changed_px": int(changed_px), "tiny": int(tiny), "big": int(big),
                                   "root_anchored": int(root_anchored), "root_shifted": int(root_shifted),
                                   "ground_px": int(ground_px), "tree_holes_filled": int(tree_holes_filled),
-                                  "tree_hole_px": int(tree_hole_px)}
+                                  "tree_hole_px": int(tree_hole_px), "fringe_px": int(fringe_px)}
 
 
 def absorb_small_components(labels: np.ndarray, min_area: float = 0.001, depth: np.ndarray | None = None,
@@ -1376,7 +1409,8 @@ def build_layering_labels(orig_rgb: np.ndarray, depth: np.ndarray, depth_raw: np
             labels_w, sem_w, d_s, um=um, mode="majority", close_r=CLPD_TREE_CLOSE_R,
             min_area=CLPD_TREE_MIN_AREA, max_area=CLPD_TREE_MAX_AREA, unit_frac=CLPD_TREE_UNIT_FRAC,
             root_ground=CLPD_TREE_ROOT_GROUND, root_band=CLPD_TREE_ROOT_BAND,
-            ground_gap=CLPD_TREE_GROUND_GAP, ground_min=CLPD_TREE_GROUND_MIN)
+            ground_gap=CLPD_TREE_GROUND_GAP, ground_min=CLPD_TREE_GROUND_MIN,
+            bgr=bgr_s, fringe_r=CLPD_TREE_FRINGE_R, ink_delta=CLPD_TREE_INK_DELTA)
         labels_w = np.clip(labels_w, 0, K - 1).astype(np.int32)
     lowtex_info = None
     if sem_w is not None and LOWTEX_SEM_CONSTRAINT:
