@@ -26,7 +26,7 @@ from PIL import Image
 import torch
 
 from ..core.config import PipelineConfig, SCENES_DIR
-from ..depth.methods.semantic import ID_RIVER, render_clpd_semantic_map
+from ..depth.methods.semantic import ID_BRIDGE, ID_BUILDING, ID_GRASS, ID_MOUNTAIN, ID_RIVER, ID_ROCK, render_clpd_semantic_map
 from ..depth.methods.common import (
     compute_normal_map,
     detect_water_mask,
@@ -227,14 +227,16 @@ def run_scene_pipeline(
         Image.fromarray(z_labels.astype(np.uint8), mode="L").save(z_dir / "stage2_labels.png", compress_level=3)
         _save_rgb(z_dir / "stage2_color_blocks.jpg", render_color_blocks(base_rgb, z_labels), quality=92)
 
+        z_fg = ((z_labels == k_layers - 1) & np.isin(z_sem, [ID_MOUNTAIN, ID_BUILDING, ID_BRIDGE, ID_ROCK, ID_GRASS])).astype(np.uint8)
         sheets = extract_zone_ldi_sheets(
             depth=z_depth,
             label_map=z_labels,
             num_layers=k_layers,
             thresholds=thresholds,
-            occ_thresh=0.055,
+            occ_thresh=0.04,
             max_parallax_px=58,
             cont_overlap_px=12,
+            foreground_mask=z_fg,
         )
 
         lama_rgbs: List[np.ndarray] = []

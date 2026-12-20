@@ -100,13 +100,13 @@ export const CINEMATIC_PRESETS = {
           panX: px,
           panY: py,
         });
-        engine.setExplode(lerp(0.0, 0.30, p));
+        engine.setExplode(lerp(0.0, 0.20, p));
       } else if (t < 4.5) {
-        engine.setExplode(0.30);
+        engine.setExplode(0.20);
         engine.setCameraTarget({ yaw: 0.22, pitch: 0.06, zoom: 1.0, panX: px, panY: py });
       } else if (t < 9.0) {
         const p = smoothstep((t - 4.5) / 4.5);
-        engine.setExplode(0.30);
+        engine.setExplode(0.20);
         engine.setCameraTarget({
           yaw: lerp(0.22, -0.20, p),
           pitch: 0.055,
@@ -116,7 +116,7 @@ export const CINEMATIC_PRESETS = {
         });
       } else {
         const p = smoothstep((t - 9.0) / 4.0);
-        engine.setExplode(lerp(0.30, 0.0, p));
+        engine.setExplode(lerp(0.20, 0.0, p));
         engine.setCameraTarget({
           yaw: lerp(-0.20, 0.0, p),
           pitch: lerp(0.055, 0.0, p),

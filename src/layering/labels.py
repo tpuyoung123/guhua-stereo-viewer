@@ -205,6 +205,8 @@ CLPD_HOLE_FORCE = True
 CLPD_HOLE_MAX_AREA = 0.02
 CLPD_HOLE_BG_FRAC = 0.6
 HOLE_BG_IDS = (0, 1, 4, 10, 11, 12)
+FOREGROUND_FRINGE_R = 6
+FOREGROUND_FRINGE_IDS = (3, 5, 11, 13, 14)
 
 
 def adj_pairs(unit: np.ndarray):
@@ -1063,6 +1065,76 @@ def apply_lowtex_semantic_constraint(labels: np.ndarray, sem: np.ndarray | None,
                                   "grad_thr": round(thr, 5), "min_area": float(min_area)}
 
 
+def apply_water_layer_guard(labels: np.ndarray, sem: np.ndarray | None,
+                            near_label: int = 2, target_label: int = 1):
+    """Keep open water in the middle layer instead of merging it into foreground rocks/trees."""
+    out = labels.astype(np.int32).copy()
+    if sem is None:
+        return out, {"moved_px": 0, "from": int(near_label), "to": int(target_label)}
+    water_near = (sem == 1) & (out == near_label)
+    moved = int(water_near.sum())
+    if moved:
+        out[water_near] = target_label
+    return out, {"moved_px": moved, "from": int(near_label), "to": int(target_label)}
+
+
+def _fringe_ink_dark_mask(rgb: np.ndarray, fringe_r: int = 6, ink_delta: float = 0.055) -> np.ndarray | None:
+    """Dark ink strokes contrasted against the local bright paper/water envelope."""
+    if rgb is None or fringe_r <= 0:
+        return None
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
+    kr = max(3, int(fringe_r) * 2)
+    kf = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * kr + 1, 2 * kr + 1))
+    local_bg = cv2.GaussianBlur(cv2.dilate(gray, kf), (0, 0), max(1.5, kr * 0.5))
+    return (local_bg - gray) > float(ink_delta)
+
+
+def absorb_foreground_fringe(labels: np.ndarray, sem: np.ndarray | None, radius: int = FOREGROUND_FRINGE_R,
+                             near_label: int | None = None, rgb: np.ndarray | None = None,
+                             ink_delta: float = 0.055, fringe_r: int = 6, grow_steps: int = 4,
+                             depth: np.ndarray | None = None):
+    """Move foreground-semantic pixels and attached dark ink fringe into the front layer so detached
+    rock/foliage edges never remain as floating fragments in the middle layer."""
+    out = labels.astype(np.int32).copy()
+    K = int(out.max()) + 1
+    nl = (K - 1) if near_label is None else int(near_label)
+    info = {"moved_px": 0, "from": nl, "radius": int(radius)}
+    if radius <= 0 or (sem is None and rgb is None):
+        return out, info
+    near = (out == nl).astype(np.uint8)
+    if not near.any():
+        return out, info
+    fg_sem = np.isin(sem, FOREGROUND_FRINGE_IDS) if sem is not None else np.zeros(out.shape, bool)
+    dark = _fringe_ink_dark_mask(rgb, fringe_r, ink_delta)
+    if dark is not None and dark.shape != out.shape:
+        dark = cv2.resize(dark.astype(np.uint8), (out.shape[1], out.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+    dark_ok = dark if dark is not None else False
+    if dark is not None and depth is not None and depth.shape == out.shape:
+        mid_m = out == (nl - 1)
+        if mid_m.any():
+            # Only absorb dark fringes that are genuinely near-depth; low-depth water ink strokes stay with water.
+            mid_med = float(np.median(depth[mid_m]))
+            near_med = float(np.median(depth[out == nl]))
+            cut = mid_med + 0.20 * max(0.0, near_med - mid_med)
+            dark_ok = dark & (depth >= cut)
+            info["depth_cut"] = round(cut, 4)
+    candidate = fg_sem | dark_ok
+    cur = near.astype(bool)
+    moved = 0
+    steps = max(1, int(grow_steps))
+    step_r = float(radius) / float(steps)
+    for _ in range(steps):
+        dist = cv2.distanceTransform((~cur).astype(np.uint8), cv2.DIST_L2, 5)
+        newly = candidate & (out != nl) & (dist > 0) & (dist <= step_r + 0.5)
+        if not newly.any():
+            break
+        out[newly] = nl
+        cur |= newly
+        moved += int(newly.sum())
+    info["moved_px"] = moved
+    return out, info
+
+
 def refine_labels_edge_aware(labels_w: np.ndarray, orig_rgb: np.ndarray, eps: float = 0.008, sigma: float = 0.8,
                              radius: int = 0):
     """Edge-aware full-resolution refinement: bilinear one-hot upsampling + guided filter (RGB luminance) + light smoothing."""
@@ -1425,6 +1497,14 @@ def build_layering_labels(orig_rgb: np.ndarray, depth: np.ndarray, depth_raw: np
         labels_w, hole_info = resolve_enclosed_holes(
             labels_w, sem_w, max_area=CLPD_HOLE_MAX_AREA, bg_frac=CLPD_HOLE_BG_FRAC, force=CLPD_HOLE_FORCE)
         labels_w = np.clip(labels_w, 0, K - 1).astype(np.int32)
+    water_guard_info = None
+    fringe_info = None
+    if sem_w is not None:
+        labels_w, water_guard_info = apply_water_layer_guard(labels_w, sem_w, near_label=K - 1, target_label=K - 2)
+        labels_w, fringe_info = absorb_foreground_fringe(
+            labels_w, sem_w, radius=FOREGROUND_FRINGE_R, near_label=K - 1,
+            rgb=bgr_s, ink_delta=0.055, fringe_r=6, grow_steps=4, depth=d_s,
+        )
     labels_w, small_block_info = absorb_small_components(labels_w, min_area=MIN_BLOCK_AREA, depth=d_s)
     labels_w = np.clip(labels_w, 0, K - 1).astype(np.int32)
     K_eff = int(max(labels_w.max() + 1, 1))
@@ -1450,6 +1530,20 @@ def build_layering_labels(orig_rgb: np.ndarray, depth: np.ndarray, depth_raw: np
         labels_ref = np.clip(labels_ref, 0, K - 1).astype(np.int32)
     else:
         labels_ref = cv2.resize(labels_w, (W, H), interpolation=cv2.INTER_NEAREST).astype(np.int32)
+    if sem_map is not None:
+        sem_full = sem_map if sem_map.shape[:2] == (H, W) else cv2.resize(
+            sem_map.astype(np.int32), (W, H), interpolation=cv2.INTER_NEAREST
+        )
+        labels_ref, guard_full = apply_water_layer_guard(labels_ref, sem_full, near_label=K - 1, target_label=K - 2)
+        if water_guard_info is not None:
+            water_guard_info["moved_px_full"] = int(guard_full["moved_px"])
+        full_r = max(12, int(round(FOREGROUND_FRINGE_R * max(H, W) / float(max(wg, hg)) * 1.5)))
+        labels_ref, fringe_full = absorb_foreground_fringe(
+            labels_ref, sem_full, radius=full_r, near_label=K - 1,
+            rgb=orig_rgb, ink_delta=0.055, fringe_r=6, grow_steps=5, depth=depth,
+        )
+        if fringe_info is not None:
+            fringe_info["moved_px_full"] = int(fringe_full["moved_px"])
     fracs = [round(float((labels_ref == k).mean()), 4) for k in range(K)]
     meta = {
         "method": "graphcut-unit-constrained",
@@ -1469,6 +1563,8 @@ def build_layering_labels(orig_rgb: np.ndarray, depth: np.ndarray, depth_raw: np
         "merge_rounds": MERGE_ROUNDS, "work_max_side": int(wms), "monotonic_fix": bool(MONOTONIC_FIX),
         "tree_container": tree_info, "clpd_tree_vote": tree_vote_info,
         "small_block_cleanup": small_block_info,
+        "water_layer_guard": water_guard_info,
+        "foreground_fringe": fringe_info,
         "enclosed_hole_fill": hole_info,
         "layer_centers": [round(c, 4) for c in centers],
     }

@@ -102,6 +102,8 @@ export class GuofengSceneEngine {
     this.recordedChunks = [];
     this.isRecording = false;
     this._recordTrack = null;
+    this._recWarmed = false;
+    this._recWarming = false;
 
     // Timing & telemetry
     this.clock = new THREE.Clock();
@@ -115,6 +117,51 @@ export class GuofengSceneEngine {
     this._handleResize();
     window.addEventListener("resize", () => this._handleResize());
     this._animate();
+    setTimeout(() => this._warmupRecorder(), 0);
+  }
+
+  // Warm up the browser's WebM encoder with a tiny dummy stream so the first real recording
+  // never stalls on Chromium's cold-start MediaRecorder.
+  _warmupRecorder() {
+    if (this._recWarmed || this._recWarming || typeof MediaRecorder === "undefined") return;
+    this._recWarming = true;
+    const finish = () => {
+      this._recWarmed = true;
+      this._recWarming = false;
+    };
+    try {
+      const c = document.createElement("canvas");
+      c.width = 64;
+      c.height = 64;
+      const ctx = c.getContext("2d");
+      const mime = ["video/webm;codecs=vp8", "video/webm;codecs=vp9", "video/webm"].find((m) => MediaRecorder.isTypeSupported(m)) || "";
+      const stream = c.captureStream(30);
+      const mr = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: 500_000 });
+      let n = 0;
+      const draw = () => {
+        n += 1;
+        if (ctx) {
+          ctx.fillStyle = n % 2 ? "#16191b" : "#e9e3d6";
+          ctx.fillRect(0, 0, 64, 64);
+        }
+      };
+      draw();
+      mr.ondataavailable = () => {};
+      mr.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        finish();
+      };
+      mr.onerror = finish;
+      mr.start(100);
+      const iv = setInterval(draw, 30);
+      setTimeout(() => {
+        clearInterval(iv);
+        if (mr.state !== "inactive") mr.stop();
+        else finish();
+      }, 340);
+    } catch {
+      finish();
+    }
   }
 
   _initInputListeners() {
@@ -386,7 +433,7 @@ export class GuofengSceneEngine {
     const ovGeo = new THREE.PlaneGeometry(this.planeW, this.planeH);
     const ovMat = new THREE.MeshBasicMaterial({ map: ovTex, depthWrite: false, depthTest: false });
     this.overviewMesh = new THREE.Mesh(ovGeo, ovMat);
-    this.overviewMesh.position.z = -0.35;
+    this.overviewMesh.position.z = -0.72;
     this.overviewScene.add(this.overviewMesh);
 
     // Prepare zone metadata records (zones stream textures lazily based on camera frustum!)
@@ -809,7 +856,7 @@ export class GuofengSceneEngine {
   }
 
   setExplode(val) {
-    this.state.targetExplode = THREE.MathUtils.clamp(val, 0, 0.65);
+    this.state.targetExplode = THREE.MathUtils.clamp(val, 0, 0.25);
   }
 
   setRenderStyle(style) {
@@ -897,7 +944,7 @@ export class GuofengSceneEngine {
       this._recordTrack = null;
       stream = this.canvas.captureStream(60);
     }
-    const mimeCandidates = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+    const mimeCandidates = ["video/webm;codecs=vp8", "video/webm;codecs=vp9", "video/webm"];
     const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
     this.recordedChunks = [];
     this.mediaRecorder = new MediaRecorder(stream, {
@@ -949,7 +996,7 @@ export class GuofengSceneEngine {
         u.uRenderStyle.value = activeStyle;
         u.uLayerGap.value = this.state.layerGap;
         u.uLocalRelief.value = this.state.localRelief;
-        u.uReliefProgress.value = viewMode === 1 || viewMode === 5 ? 0.0 : this.state.reliefProgress;
+        u.uReliefProgress.value = viewMode === 1 || viewMode === 5 || viewMode === 2 || viewMode === 3 ? 0.0 : this.state.reliefProgress;
         u.uExplodeOffset.value = this.state.explode;
         u.uViewMode.value = viewMode;
         u.uDepthSource.value = depthSource;
@@ -995,7 +1042,12 @@ export class GuofengSceneEngine {
 
     // 2. Artifact-free strictly ordered Layer-by-Layer Depth-Cleared rendering!
     // Clearing depth between layers guarantees ZERO cross-layer poke-through & ZERO dark alpha fringes!
+    // In Exploded view the opaque paper backdrop layer is skipped so separated cutouts sit over the
+    // static full-painting backdrop instead of revealing blank paper gaps.
+    const skipBackdropLayer =
+      groupName === "ours" && viewMode === 0 && !useBaseline && this.state.explode > 0.01;
     for (let i = 0; i < this.layerScenes.length; i++) {
+      if (skipBackdropLayer && i === 0) continue;
       this.renderer.clearDepth();
       this.renderer.render(this.layerScenes[i], this.camera);
 
@@ -1015,6 +1067,14 @@ export class GuofengSceneEngine {
   _renderAllPasses() {
     this.renderer.clear();
     if (this.backdropMesh) this.renderer.render(this.backdropScene, this.camera);
+    // Static full-painting backdrop behind the layered stack: exploded/alpha gaps reveal
+    // aligned painting content instead of blank paper holes.
+    if (this.overviewMesh) {
+      const camDist = 3.05 / Math.max(0.5, this.camCurrent.zoom);
+      const s = (camDist + 0.72) / camDist;
+      this.overviewMesh.scale.set(s, s, 1);
+      this.renderer.render(this.overviewScene, this.camera);
+    }
     if (!this.state.splitEnabled) {
       this._renderPass(this.state.controlGroup, this.state.viewMode, this.state.depthSource, false, 0.0, this.state.renderStyle);
     } else {

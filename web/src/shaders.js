@@ -73,20 +73,18 @@ void main() {
     float extraGap = (normLayer - 0.5) * uLayerGap * 0.45;
     reliefZ = (baseZ + extraGap) * uReliefProgress;
   } else if (uRenderStyle == 1) {
-    // Apple-style crisp flat parallax cutout cards
-    float planeZ = (normLayer - 0.5) * (uDepthScale + uLayerGap * 1.25);
-    reliefZ = planeZ * uReliefProgress;
+    // Layer-separation variant: keep continuous true depth (no cutout gaps), add extra sheet spacing
+    float baseZ = (d - 0.5) * uDepthScale;
+    float extraGap = (normLayer - 0.5) * (0.05 + uLayerGap * 0.35);
+    reliefZ = (baseZ + extraGap) * uReliefProgress;
   } else {
-    // Legacy v6/v7 Hybrid 2.5D Discrete Slots
-    float slotCenter = (uLayerIndex + 0.5) / max(uTotalLayers, 1.0);
-    float planeZ = (slotCenter - 0.5) * uDepthScale + (normLayer - 0.5) * uLayerGap;
-    float localDelta = (uLayerIndex < 0.5)
-      ? 0.0
-      : clamp(d - slotCenter, -0.14, 0.14) * uDepthScale * uLocalRelief * 1.25;
-    reliefZ = (planeZ + localDelta) * uReliefProgress;
+    // Soft-relief variant: same continuous topology with gentler depth modulation
+    float baseZ = (d - 0.5) * uDepthScale * (0.55 + 0.45 * uLocalRelief);
+    float extraGap = (normLayer - 0.5) * (0.02 + uLayerGap * 0.30);
+    reliefZ = (baseZ + extraGap) * uReliefProgress;
   }
 
-  float explodeZ = (uIsBaseline > 0.5) ? 0.0 : (centeredLayer * uExplodeOffset);
+  float explodeZ = (uIsBaseline > 0.5) ? 0.0 : (centeredLayer * uExplodeOffset * 0.6);
 
   vec3 displaced = position;
   displaced.z += reliefZ + explodeZ;
@@ -152,6 +150,12 @@ float evalLiveDepth(vec2 uv) {
   }
   if (uDepthSource == 1) return texture2D(uDepthM1Tex, uv).r;
   return texture2D(uDepthGlobalTex, uv).r;
+}
+
+float evalDiagDepth(vec2 uv) {
+  float dMain = texture2D(uComposedDepthTex, uv).r;
+  float dRaw = texture2D(uDepthM1Tex, uv).r;
+  return clamp(mix(dMain, dRaw, 0.45), 0.0, 1.0);
 }
 
 vec3 turboColormap(float x) {
@@ -285,10 +289,21 @@ void main() {
   }
 
   // ---- View Mode Overrides (converted to linear so <colorspace_fragment> outputs exact sRGB) ----
-  if (uViewMode == 2) {
-    col = srgbToLin(inkDepthColor(liveD));
-  } else if (uViewMode == 3) {
-    col = srgbToLin(turboColormap(clamp(0.04 + 0.90 * liveD, 0.0, 1.0)));
+  if (uViewMode == 2 || uViewMode == 3) {
+    vec2 tx = vec2(0.0016, 0.0012);
+    float dC = (
+      evalDiagDepth(uvClamped) +
+      evalDiagDepth(clamp(uvClamped + vec2(tx.x, 0.0), 0.001, 0.999)) +
+      evalDiagDepth(clamp(uvClamped - vec2(tx.x, 0.0), 0.001, 0.999)) +
+      evalDiagDepth(clamp(uvClamped + vec2(0.0, tx.y), 0.001, 0.999)) +
+      evalDiagDepth(clamp(uvClamped - vec2(0.0, tx.y), 0.001, 0.999))
+    ) / 5.0;
+    float dVis = clamp(0.04 + 0.84 * dC, 0.0, 1.0);
+    if (uViewMode == 2) {
+      col = srgbToLin(inkDepthColor(dVis));
+    } else {
+      col = srgbToLin(turboColormap(dVis));
+    }
   } else if (uViewMode == 4) {
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
     vec3 muted = mix(vec3(luma * 0.82), col, 0.35);

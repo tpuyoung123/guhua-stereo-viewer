@@ -97,15 +97,21 @@ def _nearest_extrapolate_float(values: np.ndarray, valid_mask: np.ndarray, max_d
     return out
 
 
-def _smooth_exterior_depth(values: np.ndarray, support_mask: np.ndarray) -> np.ndarray:
-    """Diffuse support depth smoothly across the alpha==0 exterior (avoids Voronoi ridges sampled by coarse meshes)."""
+def _smooth_exterior_depth(values: np.ndarray, support_mask: np.ndarray, guard_px: int = 24) -> np.ndarray:
+    """Diffuse support depth smoothly across the alpha==0 exterior while holding a constant-depth
+    guard band around silhouettes so coarse mesh triangles crossing alpha edges stay flat."""
     sup = support_mask > 0
     if sup.all() or not sup.any():
         return values.copy()
-    cur = _nearest_extrapolate_float(values, support_mask, max_dist=0)
+    nearest = _nearest_extrapolate_float(values, support_mask, max_dist=0)
+    dist = cv2.distanceTransform((~sup).astype(np.uint8), cv2.DIST_L2, 5)
+    guard = (~sup) & (dist <= float(guard_px))
+    cur = nearest
     for sigma in (32.0, 16.0, 8.0, 4.0, 2.0):
         blurred = cv2.GaussianBlur(cur, (0, 0), sigma)
         cur = np.where(sup, values, blurred)
+        if guard_px > 0:
+            cur = np.where(guard, nearest, cur)
     return np.clip(cur, 0.0, 1.0).astype(np.float32)
 
 
@@ -365,12 +371,13 @@ def extract_zone_ldi_sheets(
     label_map: np.ndarray,
     num_layers: int,
     thresholds: List[float],
-    occ_thresh: float = 0.055,
+    occ_thresh: float = 0.04,
     max_parallax_px: int = 58,
     cont_overlap_px: int = 12,
     occ_min_thick_r: int = 2,
     occ_min_border_frac: float = 0.0002,
     thin_overlap_px: int = 4,
+    foreground_mask: Optional[np.ndarray] = None,
 ) -> List[LDISheet]:
     """
     Constructs the exact v8 LDI sheets for a single zone from its true continuous depth `depth`
@@ -423,7 +430,14 @@ def extract_zone_ldi_sheets(
             d_far_local = cv2.erode(np.where(vis > 0, depth, 1.0).astype(np.float32), k5)
             border_jump = np.where(above_border, np.maximum(0.0, d_near_local - d_far_local), 0.0).astype(np.float32)
 
+            fg_above = None
+            if foreground_mask is not None and foreground_mask.shape == (h, w):
+                fg_above = (foreground_mask > 0) & (above > 0)
             occ_border_raw = above_border & (border_jump >= float(occ_thresh))
+            if fg_above is not None:
+                # Solid foreground silhouettes (rocks/banks/architectures) are true occluders even when
+                # the smoothed depth jump happens to be below occ_thresh.
+                occ_border_raw |= above_border & fg_above
             occ_border, thin_border = filter_major_occlusion_border(
                 occ_border_raw, above, thick_radius=occ_min_thick_r, min_area_frac=occ_min_border_frac
             )
@@ -459,6 +473,8 @@ def extract_zone_ldi_sheets(
                     & (dist_from_cont <= float(cont_overlap_px))
                     & (np.abs(depth - cont_d_ref) < float(occ_thresh) * 1.15)
                 ).astype(np.uint8)
+                if fg_above is not None:
+                    cont_overlap[fg_above] = 0
             else:
                 cont_overlap = np.zeros((h, w), dtype=np.uint8)
 
@@ -467,7 +483,10 @@ def extract_zone_ldi_sheets(
             thin_zone = np.zeros((h, w), dtype=np.uint8)
             if thin_border.any() and thin_overlap_px > 0:
                 kt = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(thin_overlap_px) + 1, 2 * int(thin_overlap_px) + 1))
-                thin_zone = ((cv2.dilate(thin_border.astype(np.uint8), kt) > 0) & (above > 0) & (inpaint_mask == 0)).astype(np.uint8)
+                thin_zone = ((cv2.dilate(thin_border.astype(np.uint8), kt) > 0) & (above > 0) & (inpaint_mask == 0))
+                if fg_above is not None:
+                    thin_zone &= ~fg_above
+                thin_zone = thin_zone.astype(np.uint8)
                 if thin_zone.any():
                     cont_overlap = np.maximum(cont_overlap, thin_zone)
 

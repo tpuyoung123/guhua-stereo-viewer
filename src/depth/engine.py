@@ -1244,13 +1244,10 @@ def stabilize_foreground_depth(
     sem_ref: np.ndarray,
     sigma: float = 6.0,
 ) -> Tuple[np.ndarray, Dict]:
-    """Reduce high-frequency depth jitter on solid foreground rocks/banks to limit parallax streaks."""
+    """Smooth the entire near layer depth field so fringe pixels (cloud/background classes at object
+    borders) never form depth cliffs against foreground rocks/plants."""
     near_label = int(labels_ref.max())
-    mask = (
-        (labels_ref == near_label)
-        & np.isin(sem_ref, [ID_MOUNTAIN, ID_ROCK, ID_GRASS])
-        & (sem_ref != ID_TREES)
-    )
+    mask = labels_ref == near_label
     out = depth_ref.astype(np.float32).copy()
     if int(mask.sum()) < 256:
         return out, {"mask_px": int(mask.sum()), "sigma": float(sigma)}
@@ -1258,7 +1255,7 @@ def stabilize_foreground_depth(
     num = cv2.GaussianBlur(out * m, (0, 0), float(sigma))
     den = cv2.GaussianBlur(m, (0, 0), float(sigma))
     smooth = num / np.maximum(den, 1e-5)
-    out[mask] = (0.78 * smooth + 0.22 * out)[mask]
+    out[mask] = smooth[mask]
     return np.clip(out, 0.0, 1.0).astype(np.float32), {
         "mask_px": int(mask.sum()),
         "sigma": float(sigma),

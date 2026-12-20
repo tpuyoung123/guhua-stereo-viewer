@@ -5,16 +5,15 @@ const $ = (id) => document.getElementById(id);
 const SCENES_BASE = "/assets/scenes";
 
 const SPLIT_VIEWS = {
-  relief: { label: "单层浮雕", config: { group: "baseline", viewMode: 0, renderStyle: 0 } },
   ldi: { label: "真深度 LDI", config: { group: "ours", viewMode: 0, renderStyle: 3 } },
-  card: { label: "分层卡片", config: { group: "ours", viewMode: 0, renderStyle: 1 } },
-  slots: { label: "2.5D 分层", config: { group: "ours", viewMode: 0, renderStyle: 2 } },
+  layers: { label: "层间视差", config: { group: "ours", viewMode: 0, renderStyle: 1 } },
+  soft: { label: "轻浮雕", config: { group: "ours", viewMode: 0, renderStyle: 2 } },
   original: { label: "原画", config: { group: "ours", viewMode: 1, renderStyle: 3 } },
   ink: { label: "水墨深度", config: { group: "ours", viewMode: 2, renderStyle: 3 } },
   color: { label: "伪彩深度", config: { group: "ours", viewMode: 3, renderStyle: 3 } },
   semantic: { label: "语义解析", config: { group: "ours", viewMode: 5, renderStyle: 3 } },
 };
-const SPLIT_ORDER = ["relief", "ldi", "card", "slots", "original", "ink", "color", "semantic"];
+const SPLIT_ORDER = ["original", "ldi", "layers", "soft", "ink", "color", "semantic"];
 
 const ZONE_STATUS = {
   unloaded: "休眠",
@@ -106,7 +105,7 @@ function onEngineState(info) {
     const v = Math.min(parseFloat(rngExplode.max), Math.max(0, info.explode));
     if (Math.abs(parseFloat(rngExplode.value) - v) > 0.012) {
       rngExplode.value = v.toFixed(2);
-      $("val-explode").textContent = `${Math.round((v / 0.55) * 100)}%`;
+      $("val-explode").textContent = `${Math.round((v / parseFloat(rngExplode.max)) * 100)}%`;
     }
   }
 }
@@ -345,21 +344,18 @@ function setRenderStyleUI(style) {
     engine.setDepthScale(0.44);
   } else if (style === 1) {
     setSlider("rng-gap", "val-gap", 0.20, "0.20");
-    setSlider("rng-local-relief", "val-local-relief", 0.0, "0%");
+    setSlider("rng-local-relief", "val-local-relief", 0.45, "45%");
+    setSlider("rng-depth", "val-depth", 0.44, "0.44");
     engine.setLayerGap(0.20);
-    engine.setLocalRelief(0.0);
-  } else if (style === 2) {
+    engine.setLocalRelief(0.45);
+    engine.setDepthScale(0.44);
+  } else {
     setSlider("rng-gap", "val-gap", 0.14, "0.14");
     setSlider("rng-local-relief", "val-local-relief", 0.45, "45%");
     setSlider("rng-depth", "val-depth", 0.36, "0.36");
     engine.setLayerGap(0.14);
     engine.setLocalRelief(0.45);
     engine.setDepthScale(0.36);
-  } else {
-    setSlider("rng-gap", "val-gap", 0.0, "0.00");
-    setSlider("rng-depth", "val-depth", 0.44, "0.44");
-    engine.setLayerGap(0.0);
-    engine.setDepthScale(0.44);
   }
 }
 
@@ -388,7 +384,7 @@ $("rng-depth").addEventListener("input", (e) => {
 
 function setExplodeUI(v) {
   rngExplode.value = v.toFixed(2);
-  $("val-explode").textContent = `${Math.round((v / 0.55) * 100)}%`;
+  $("val-explode").textContent = `${Math.round((v / parseFloat(rngExplode.max)) * 100)}%`;
   engine.setExplode(v);
 }
 
@@ -400,7 +396,7 @@ window.addEventListener("pointerup", () => {
 });
 rngExplode.addEventListener("input", (e) => {
   const v = parseFloat(e.target.value);
-  $("val-explode").textContent = `${Math.round((v / 0.55) * 100)}%`;
+  $("val-explode").textContent = `${Math.round((v / parseFloat(rngExplode.max)) * 100)}%`;
   engine.setExplode(v);
 });
 rngExplode.addEventListener("change", () => {
@@ -437,12 +433,12 @@ function populateSplitSelects() {
     const optR = optL.cloneNode(true);
     right.appendChild(optR);
   });
-  left.value = "relief";
+  left.value = "original";
   right.value = "ldi";
 }
 
 function applySplitConfigs() {
-  const left = SPLIT_VIEWS[$("sel-left").value] || SPLIT_VIEWS.relief;
+  const left = SPLIT_VIEWS[$("sel-left").value] || SPLIT_VIEWS.original;
   const right = SPLIT_VIEWS[$("sel-right").value] || SPLIT_VIEWS.ldi;
   engine.setLeftConfig(left.config);
   engine.setRightConfig(right.config);

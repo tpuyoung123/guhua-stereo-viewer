@@ -115,11 +115,10 @@
               <h2>立体表现</h2>
               <span id="layer-k-badge" class="badge">3 层</span>
             </div>
-            <div class="chip-grid cols-2" id="render-style-btns">
+            <div class="chip-grid cols-3" id="render-style-btns">
               <button class="chip is-active" data-rstyle="3" type="button" title="连续真深度 LDI">真深度 LDI</button>
-              <button class="chip" data-rstyle="1" type="button" title="分层卡片视差">分层卡片</button>
-              <button class="chip" data-rstyle="2" type="button" title="离散深度槽">2.5D 分层</button>
-              <button class="chip" data-rstyle="0" type="button" title="单层连续浮雕">单层浮雕</button>
+              <button class="chip" data-rstyle="1" type="button" title="层间视差">层间视差</button>
+              <button class="chip" data-rstyle="2" type="button" title="轻浮雕">轻浮雕</button>
             </div>
 
             <div class="slider-row">
@@ -139,7 +138,7 @@
             </div>
             <div class="slider-row">
               <label for="rng-explode">爆炸分层</label>
-              <input id="rng-explode" type="range" min="0" max="0.55" step="0.01" value="0" />
+              <input id="rng-explode" type="range" min="0" max="0.20" step="0.01" value="0" />
               <em id="val-explode">0%</em>
             </div>
           </section>
