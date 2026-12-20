@@ -229,12 +229,9 @@ async function activateScene(entry, withCurtain = false) {
 
     await engine.loadScene(manifest);
 
-    const title = manifest.title || entry.title || "古画立体浏览";
-    $("scene-title").textContent = title;
-    $("scene-subtitle").textContent = manifest.subtitle || "";
-
+    const sceneTitle = manifest.title || entry.title || entry.path;
     const selected = Array.from(sceneSelect.options).find((o) => o.value === entry.path);
-    if (selected) selected.textContent = title;
+    if (selected) selected.textContent = sceneTitle;
 
     minimapImg.src = `${baseUrl}/${(manifest.overview && manifest.overview.image) || "overview.jpg"}`;
     minimapDock.classList.remove("hidden");
@@ -243,7 +240,7 @@ async function activateScene(entry, withCurtain = false) {
     resetControlsForScene(manifest);
     loadingMask.classList.add("hidden");
     window.history.replaceState(null, "", `?scene=${encodeURIComponent(entry.path)}`);
-    if (withCurtain) playScrollCurtain(title.split("·")[0].trim());
+    if (withCurtain) playScrollCurtain(sceneTitle.split("·")[0].trim());
   } catch (err) {
     console.error(err);
     loadingText.textContent = `加载失败：${err.message}`;
