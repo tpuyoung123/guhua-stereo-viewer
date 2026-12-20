@@ -37,7 +37,7 @@
 │   ├── rendering/                  #   alpha / sideview / stage
 │   ├── export/                     #   web manifest & assets
 │   └── workflow/                   #   runner / scene / pipeline（生产处理入口）
-├── tests/                          # CPU 单元测试（合成图，无需权重）
+├── tests/                          # 本地单元测试与测试脚本（不纳入版本管理）
 ├── web/                            # Vite + Three.js 纯静态前端
 ├── configs/defaults.json           # 默认参数与环境变量快照
 ├── .github/workflows/ci.yml
@@ -45,7 +45,7 @@
 └── experiments/                    # 本地实验脚本/数据/参考库/文档（gitignored）
 ```
 
-> 根目录独立文件仅保留 `.gitignore`、`README.md`、`pyproject.toml`、`requirements.txt`；实验脚本、数据、参考库与设计文档统一放在本地 `experiments/`，与生成产物 `outputs/`、模型权重 `models/` 一样不纳入版本管理。
+> 根目录独立文件仅保留 `.gitignore`、`README.md`、`pyproject.toml`、`requirements.txt`；实验脚本、数据、参考库与设计文档统一放在本地 `experiments/`，本地测试保留在 `tests/`，它们与生成产物 `outputs/`、模型权重 `models/` 一样不纳入版本管理。
 
 ## 快速开始
 
@@ -54,7 +54,6 @@
 ```bash
 uv venv --python 3.13 .venv
 uv pip install --python .venv/Scripts/python.exe -e ".[dev,scene]"
-python -m unittest discover -s tests -v
 ```
 
 完整场景流程还需 `stage1` 权重依赖，见 `requirements.txt` 注释；`simple-lama-inpainting` 与 `depth-anything-3` 建议 `--no-deps` 安装以避免覆盖 torch/numpy。
@@ -122,10 +121,12 @@ npm run preview      # http://localhost:4173，自动托管 ../outputs/scenes
 - 耗时（1792×1024 冷启动）：深度 + 三层约 24–30s；LaMa 回退完整流程 38–45s；完整 SDXL+UHD 估算约 180–270s。
 - 真实去题字古画 6 幅均分 64.8，主要受装裱边框未裁、大面积留白与淡墨弱轮廓影响。
 
-## 测试
+## 本地测试
+
+`tests/` 仅保存在本地并已加入 `.gitignore`，不随仓库提交；本地保留该目录时可执行：
 
 ```bash
-python -m unittest discover -s tests -v     # 23 tests, CPU, no model weights
+python -m unittest discover -s tests -v     # 28 tests, CPU, no model weights
 
 # 可选：生成单图分层色块测试图（测试脚本，不属于生产入口）
 python tests/colorblocks.py --image path/to/painting.jpg --out outputs/demo_colorblocks --models-dir models

@@ -21,9 +21,10 @@ tmp/
 vendor/
 web/assets/scenes/
 
-# Local experiments, scripts, data, reference repo, docs and web placeholder
+# Local experiments, scripts, data, reference repo, docs, tests and web placeholder
 experiments/
 docs/
 assets/
 scripts/
 patches/
+tests/
