@@ -28,15 +28,19 @@ export class GuofengSceneEngine {
       powerPreference: "high-performance",
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setClearColor(0x111315, 1);
+    this.renderer.setClearColor(0xece5d8, 1);
     this.renderer.autoClear = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 35);
     this.camera.position.set(0, 0, 3.0);
+    this.maxYaw = 0.24;   // ~14 deg: safe parallax range without disocclusion gaps
+    this.maxPitch = 0.06; // ~3.4 deg
+    this.boundaryDeadZone = 0.04; // 4% overscan keeps image boundaries inside viewport dead zone
 
     // Separate render buckets for strictly ordered, artifact-free layer-by-layer rendering
     this.overviewScene = new THREE.Scene();
+    this.backdropScene = new THREE.Scene();
     this.baselineScene = new THREE.Scene();
     this.layerScenes = []; // array of THREE.Scene, one per depth layer 0..N-1
     this.mistScenes = [];  // inter-layer mist scenes
@@ -46,6 +50,7 @@ export class GuofengSceneEngine {
     this.paperGrainTex = null;
     this.overviewMesh = null;
     this.overviewImgEl = null;
+    this.backdropMesh = null;
 
     // Partitioned zone records: { def, state, uhdLoaded, uhdBlend, meshes, baselineMesh, textures, uhdImgEl, ... }
     this.zones = [];
@@ -145,8 +150,8 @@ export class GuofengSceneEngine {
       lastY = e.clientY;
 
       if (dragAction === "orbit") {
-        this.camTarget.yaw = THREE.MathUtils.clamp(this.camTarget.yaw - dx * 1.45, -0.44, 0.44);
-        this.camTarget.pitch = THREE.MathUtils.clamp(this.camTarget.pitch + dy * 0.95, -0.28, 0.28);
+        this.camTarget.yaw = THREE.MathUtils.clamp(this.camTarget.yaw - dx * 1.45, -this.maxYaw, this.maxYaw);
+        this.camTarget.pitch = THREE.MathUtils.clamp(this.camTarget.pitch + dy * 0.95, -this.maxPitch, this.maxPitch);
       } else {
         // World-accurate drag panning scaled to current frustum height & width
         const dist = 3.05 / this.camTarget.zoom;
@@ -173,7 +178,7 @@ export class GuofengSceneEngine {
         e.preventDefault();
         if (this.activeCinematic) this.stopCinematic();
         const factor = Math.exp(-e.deltaY * 0.0012);
-        this.camTarget.zoom = THREE.MathUtils.clamp(this.camTarget.zoom * factor, 0.65, 4.2);
+        this.camTarget.zoom = THREE.MathUtils.clamp(this.camTarget.zoom * factor, this.getCoverZoom(), 4.2);
         this._clampPan();
       },
       { passive: false }
@@ -190,12 +195,31 @@ export class GuofengSceneEngine {
     });
   }
 
+  getCoverZoom() {
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+    const visHAt1 = 2 * 3.05 * tanHalf;
+    const visWAt1 = visHAt1 * Math.max(0.1, this.camera.aspect);
+    const zH = visHAt1 / Math.max(0.1, this.planeH);
+    const zW = visWAt1 / Math.max(0.1, this.planeW);
+    return Math.max(zH, zW) * (1 + this.boundaryDeadZone);
+  }
+
+  _clampZoom() {
+    const minZoom = this.getCoverZoom();
+    this.camHome.zoom = THREE.MathUtils.clamp(this.camHome.zoom, minZoom, 4.2);
+    this.camTarget.zoom = THREE.MathUtils.clamp(this.camTarget.zoom, minZoom, 4.2);
+    this.camCurrent.zoom = THREE.MathUtils.clamp(this.camCurrent.zoom, minZoom, 4.2);
+  }
+
   getPanBounds(zoomVal = this.camTarget.zoom) {
     const dist = 3.05 / Math.max(0.5, zoomVal);
     const visH = 2 * dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     const visW = visH * this.camera.aspect;
-    const maxX = Math.max(0.05, (this.planeW - visW * 0.68) * 0.5);
-    const maxY = Math.max(0.05, (this.planeH - visH * 0.68) * 0.5);
+    // Keep viewport inside the painting with a small dead-zone margin on all four edges.
+    const marginX = this.planeW * this.boundaryDeadZone * 0.5;
+    const marginY = this.planeH * this.boundaryDeadZone * 0.5;
+    const maxX = Math.max(0, (this.planeW - visW) * 0.5 - marginX);
+    const maxY = Math.max(0, (this.planeH - visH) * 0.5 - marginY);
     return { maxX, maxY, visW, visH };
   }
 
@@ -221,6 +245,10 @@ export class GuofengSceneEngine {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (this.manifest) {
+      this._clampZoom();
+      this._clampPan();
+    }
   }
 
   _clearSceneBucket(sc) {
@@ -238,6 +266,7 @@ export class GuofengSceneEngine {
     this.zones.forEach((z) => this._evictZoneBase(z));
     this.zones = [];
     this._clearSceneBucket(this.overviewScene);
+    this._clearSceneBucket(this.backdropScene);
     this._clearSceneBucket(this.baselineScene);
     this.layerScenes.forEach((sc) => this._clearSceneBucket(sc));
     this.mistScenes.forEach((sc) => this._clearSceneBucket(sc));
@@ -249,6 +278,7 @@ export class GuofengSceneEngine {
     }
     this.overviewMesh = null;
     this.overviewImgEl = null;
+    this.backdropMesh = null;
   }
 
   _loadTexture(url, isColor = true) {
@@ -382,6 +412,9 @@ export class GuofengSceneEngine {
     } else {
       this.camHome = { yaw: 0.0, pitch: 0.0, zoom: 1.05, panX: 0.0, panY: 0.0 };
     }
+    this._buildBackdrop();
+    const minZoom = this.getCoverZoom();
+    this.camHome.zoom = Math.max(this.camHome.zoom, minZoom);
     this.camTarget = { ...this.camHome };
     this.camCurrent = { ...this.camHome };
     this._clampPan();
@@ -390,6 +423,15 @@ export class GuofengSceneEngine {
 
     this.state.reliefProgress = 0.0;
     this.state.targetRelief = 1.0;
+  }
+
+  _buildBackdrop() {
+    const geo = new THREE.PlaneGeometry(this.planeW * 1.9, this.planeH * 1.9);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xece5d8 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(0, 0, -1.15);
+    this.backdropScene.add(mesh);
+    this.backdropMesh = mesh;
   }
 
   // ---- Partitioned Zone Streaming Lifecycle ----
@@ -755,10 +797,20 @@ export class GuofengSceneEngine {
 
   setCameraTarget(partial) {
     Object.assign(this.camTarget, partial);
+    this.camTarget.yaw = THREE.MathUtils.clamp(this.camTarget.yaw, -this.maxYaw, this.maxYaw);
+    this.camTarget.pitch = THREE.MathUtils.clamp(this.camTarget.pitch, -this.maxPitch, this.maxPitch);
+    if (typeof this.camTarget.zoom === "number") {
+      this.camTarget.zoom = THREE.MathUtils.clamp(this.camTarget.zoom, this.getCoverZoom(), 4.2);
+    }
+    this._clampPan();
   }
 
   resetCamera() {
     this.camTarget = { ...this.camHome };
+    this._clampZoom();
+    this.camTarget.yaw = THREE.MathUtils.clamp(this.camTarget.yaw, -this.maxYaw, this.maxYaw);
+    this.camTarget.pitch = THREE.MathUtils.clamp(this.camTarget.pitch, -this.maxPitch, this.maxPitch);
+    this._clampPan();
   }
 
   playCinematic(presetKey) {
@@ -861,7 +913,7 @@ export class GuofengSceneEngine {
         u.uEnableSplit.value = splitEnabled ? 1.0 : 0.0;
         u.uSplitX.value = this.state.splitX;
         u.uClipSide.value = clipSide;
-        if (mesh.userData) {
+        if (!isBaseline && mesh.userData) {
           u.uColorTex.value = mesh.userData.oursTex;
         }
       };
@@ -913,6 +965,7 @@ export class GuofengSceneEngine {
 
   _renderAllPasses() {
     this.renderer.clear();
+    if (this.backdropMesh) this.renderer.render(this.backdropScene, this.camera);
     if (!this.state.splitEnabled) {
       this._renderPass(this.state.controlGroup, this.state.viewMode, this.state.depthSource, false, 0.0, this.state.renderStyle);
     } else {
@@ -990,11 +1043,13 @@ export class GuofengSceneEngine {
       }
     }
 
-    const hoverYaw = this.state.hoverParallax && !this.activeCinematic ? -this.pointerNorm.x * 0.038 : 0;
-    const hoverPitch = this.state.hoverParallax && !this.activeCinematic ? this.pointerNorm.y * 0.022 : 0;
+    const hoverYaw = this.state.hoverParallax && !this.activeCinematic ? -this.pointerNorm.x * 0.025 : 0;
+    const hoverPitch = this.state.hoverParallax && !this.activeCinematic ? this.pointerNorm.y * 0.015 : 0;
+    const targetYaw = THREE.MathUtils.clamp(this.camTarget.yaw + hoverYaw, -this.maxYaw, this.maxYaw);
+    const targetPitch = THREE.MathUtils.clamp(this.camTarget.pitch + hoverPitch, -this.maxPitch, this.maxPitch);
 
-    this.camCurrent.yaw = THREE.MathUtils.lerp(this.camCurrent.yaw, this.camTarget.yaw + hoverYaw, damp);
-    this.camCurrent.pitch = THREE.MathUtils.lerp(this.camCurrent.pitch, this.camTarget.pitch + hoverPitch, damp);
+    this.camCurrent.yaw = THREE.MathUtils.lerp(this.camCurrent.yaw, targetYaw, damp);
+    this.camCurrent.pitch = THREE.MathUtils.lerp(this.camCurrent.pitch, targetPitch, damp);
     this.camCurrent.zoom = THREE.MathUtils.lerp(this.camCurrent.zoom, this.camTarget.zoom, damp);
     this.camCurrent.panX = THREE.MathUtils.lerp(this.camCurrent.panX, this.camTarget.panX, damp);
     this.camCurrent.panY = THREE.MathUtils.lerp(this.camCurrent.panY, this.camTarget.panY, damp);
@@ -1025,6 +1080,7 @@ export class GuofengSceneEngine {
         zoom: this.camCurrent.zoom,
         zoomBoostPct: Math.round(zoomBoost * 100),
         activeCinematic: this.activeCinematic,
+        viewMode: this.state.viewMode,
         splitEnabled: this.state.splitEnabled,
         splitX: this.state.splitX,
         explode: this.state.explode,

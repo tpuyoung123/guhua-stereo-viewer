@@ -38,7 +38,7 @@ from ..completion.inpaint import LaMaInpainter, traditional_inpaint_color
 from ..rendering.alpha import bleed_alpha_edges
 from ..core.frame_utils import _compute_zones, _fit_multiple8, _layer_label, _save_gray, _save_rgb, _save_rgba
 from ..completion.superres import extract_high_freq_detail, generate_xuan_paper_grain
-from ..depth.engine import run_depth_engine, stabilize_foliage_depth
+from ..depth.engine import run_depth_engine, stabilize_foliage_depth, stabilize_foreground_depth
 from ..layering.labels import build_layering_labels, render_color_blocks
 from ..depth.fusion import prepare_layering_depth
 from ..layering.ldi import extract_zone_ldi_sheets, resize_zone_label_depth
@@ -158,7 +158,11 @@ def run_scene_pipeline(
     depth_render_ref, foliage_meta = stabilize_foliage_depth(
         depth_fused_ref, dres["ref_rgb"], sem_ref, label_map=global_labels_ref
     )
+    depth_render_ref, foreground_meta = stabilize_foreground_depth(
+        depth_render_ref, global_labels_ref, sem_ref
+    )
     depth_fusion_meta["foliage_depth"] = foliage_meta
+    depth_fusion_meta["foreground_depth"] = foreground_meta
     timings["foliage_stabilize_s"] = round(time.perf_counter() - t_fol, 3)
     if isinstance(ldi_meta, dict):
         ldi_meta["depth_fusion"] = depth_fusion_meta
@@ -321,7 +325,8 @@ def run_scene_pipeline(
                     )
                     if "sdxl" in gen_backend:
                         gen_backend_used = gen_backend
-                    ours_rgb[exact_orig] = base_rgb[exact_orig]
+                    if sh.index > 0:
+                        ours_rgb[exact_orig] = base_rgb[exact_orig]
                 else:
                     ours_rgb = base_rgb.copy()
 

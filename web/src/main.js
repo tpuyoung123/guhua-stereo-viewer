@@ -47,6 +47,7 @@ const rngExplode = $("rng-explode");
 let catalog = [];
 let currentManifest = null;
 let lastZoneSig = "";
+let lastViewMode = null;
 let activeCinematic = null;
 let explodeDragging = false;
 let draggingSplit = false;
@@ -94,6 +95,11 @@ function onEngineState(info) {
   if ((info.activeCinematic || null) !== activeCinematic) {
     activeCinematic = info.activeCinematic || null;
     syncCinematicUI(activeCinematic);
+  }
+
+  if (typeof info.viewMode === "number" && info.viewMode !== lastViewMode) {
+    lastViewMode = info.viewMode;
+    setViewModeUI(lastViewMode);
   }
 
   if (typeof info.explode === "number" && !explodeDragging) {
@@ -188,16 +194,18 @@ function layoutMinimap(manifest) {
 
 function playScrollCurtain(title) {
   $("curtain-title").textContent = title || "山水";
+  document.body.classList.add("curtain-active");
   scrollCurtain.classList.remove("hidden", "open");
   engine.setReliefProgress(0.0);
   requestAnimationFrame(() => {
     window.setTimeout(() => {
       scrollCurtain.classList.add("open");
       engine.state.targetRelief = 1.0;
-    }, 260);
+    }, 200);
     window.setTimeout(() => {
       scrollCurtain.classList.add("hidden");
-    }, 1700);
+      document.body.classList.remove("curtain-active");
+    }, 1450);
   });
 }
 
@@ -205,6 +213,7 @@ function resetControlsForScene(manifest) {
   engine.stopCinematic();
   engine.resetCamera();
   engine.setViewMode(0);
+  lastViewMode = 0;
   setViewModeUI(0);
 
   setText($("layer-k-badge"), `${manifest.numLayers || 3} 层`);
@@ -312,6 +321,7 @@ $("view-mode-btns").addEventListener("click", (e) => {
   }
   if (btn.dataset.view === undefined) return;
   const mode = parseInt(btn.dataset.view, 10);
+  lastViewMode = mode;
   setViewModeUI(mode);
   engine.setViewMode(mode);
 });

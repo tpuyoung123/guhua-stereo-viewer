@@ -163,6 +163,12 @@ def build_clean_layer0_backdrop(
     clean = (visible_mask > 0) & (inpaint_mask == 0)
     if clean.sum() < 64:
         return orig_rgb.copy(), (inpaint_mask > 0).astype(np.uint8)
+    # Keep a small safety margin inside the visible boundary so foreground ink strokes that sit
+    # on the occlusion contour never leak into the extrapolated backdrop as dotted outlines.
+    k_er = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    clean = cv2.erode(clean.astype(np.uint8), k_er) > 0
+    if clean.sum() < 64:
+        return orig_rgb.copy(), (inpaint_mask > 0).astype(np.uint8)
 
     # 1. Build smooth spatially-coherent silk/mist field via normalized multi-scale convolution.
     #    Exclude bright red collector seals (Lab a > 142) and dark ink calligraphy in upper sky
@@ -215,8 +221,15 @@ def build_clean_layer0_backdrop(
     grain = cv2.GaussianBlur(rng.normal(0.0, hf_std * 0.90, size=(h, w)).astype(np.float32), (0, 0), 0.65)[..., None]
     extrap_full = np.clip(extrap_full + grain, 0.0, 255.0)
 
-    soft_clean = cv2.GaussianBlur(clean_f, (0, 0), sigmaX=2.0)[..., None]
-    seed_rgb = np.clip(orig_rgb.astype(np.float32) * soft_clean + extrap_full * (1.0 - soft_clean), 0, 255).astype(np.uint8)
+    # Keep original pixels only inside the true visible mask; near hidden boundaries, replace
+    # dark ink/seal remnants that belong to foreground objects with clean extrapolated silk
+    # (prevents faint dotted contour ghosts in the background layer).
+    near_hidden = cv2.dilate((~clean).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    keep_mask = clean & not_seal & ~(near_hidden & ~not_ink_text)
+    seed_rgb = orig_rgb.copy()
+    non_keep = ~keep_mask
+    if non_keep.any():
+        seed_rgb[non_keep] = np.clip(extrap_full[non_keep], 0, 255).astype(np.uint8)
 
     # 2. Tight ±24° visibility band directly behind foreground ridges (the ONLY zone SDXL needs to paint!)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * band_r + 1, 2 * band_r + 1))
@@ -491,6 +504,8 @@ class GenerativeBandInpainter:
         bh_box, bw_box = y1 - y0, x1 - x0
 
         pipe = self._load_sdxl_pipe()
+        if pipe is None and layer_idx == 0:
+            return base_work.copy(), "clean-silk"
         if pipe is not None:
             try:
                 out = base_work.copy()
@@ -564,6 +579,8 @@ class GenerativeBandInpainter:
                 return out, "sdxl-inpaint-tiled+pyramid"
             except Exception as exc:
                 logger.warning("[GenerativeBand] SDXL-Inpainting failed (%s); falling back to LaMa+Pyramid", exc)
+                if layer_idx == 0:
+                    return base_work.copy(), "clean-silk"
 
         # Fallback: clean LaMa/Silk + spatially harmonized pyramid blend
         crop_seed = base_work[y0:y1, x0:x1]

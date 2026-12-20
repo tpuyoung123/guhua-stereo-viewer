@@ -186,20 +186,9 @@ void main() {
     if (uClipSide > 0.5 && screenX < uSplitX) discard;
   }
 
-  // ---- Museum 3D Shadow-Box Aperture Clip (at z = 0) ----
+  // ---- Exploded view clips padded background rims ----
   float explodeT = smoothstep(0.01, 0.08, uExplodeOffset);
-  if (explodeT < 0.05 && uScrollHalf.x > 0.1) {
-    float denom = vWorldPos.z - cameraPosition.z;
-    if (denom < -1e-4) {
-      float tPlane = (0.0 - cameraPosition.z) / denom;
-      vec2 apHit = cameraPosition.xy + tPlane * (vWorldPos.xy - cameraPosition.xy);
-      if (abs(apHit.x) > uScrollHalf.x - 0.004 || abs(apHit.y) > uScrollHalf.y - 0.004) {
-        discard;
-      }
-    }
-  } else if (explodeT >= 0.05) {
-    if (vUv.x < 0.0 || vUv.x > 1.0 || vUv.y < 0.0 || vUv.y > 1.0) discard;
-  }
+  if (explodeT >= 0.05 && (vUv.x < 0.0 || vUv.x > 1.0 || vUv.y < 0.0 || vUv.y > 1.0)) discard;
 
   // Seamless outer-rim continuation for padded Layer 0 borders (2D low-pass silk/paper + subtle grain
   // eliminates both 1px scan streaks AND butterfly-mirrored seals near vertical/horizontal borders!)
@@ -299,7 +288,7 @@ void main() {
   if (uViewMode == 2) {
     col = srgbToLin(inkDepthColor(liveD));
   } else if (uViewMode == 3) {
-    col = srgbToLin(turboColormap(liveD));
+    col = srgbToLin(turboColormap(clamp(0.04 + 0.90 * liveD, 0.0, 1.0)));
   } else if (uViewMode == 4) {
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
     vec3 muted = mix(vec3(luma * 0.82), col, 0.35);

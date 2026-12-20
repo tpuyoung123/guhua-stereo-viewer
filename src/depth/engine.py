@@ -1238,6 +1238,33 @@ def stabilize_foliage_depth(
     return np.clip(out, 0.0, 1.0).astype(np.float32), info
 
 
+def stabilize_foreground_depth(
+    depth_ref: np.ndarray,
+    labels_ref: np.ndarray,
+    sem_ref: np.ndarray,
+    sigma: float = 6.0,
+) -> Tuple[np.ndarray, Dict]:
+    """Reduce high-frequency depth jitter on solid foreground rocks/banks to limit parallax streaks."""
+    near_label = int(labels_ref.max())
+    mask = (
+        (labels_ref == near_label)
+        & np.isin(sem_ref, [ID_MOUNTAIN, ID_ROCK, ID_GRASS])
+        & (sem_ref != ID_TREES)
+    )
+    out = depth_ref.astype(np.float32).copy()
+    if int(mask.sum()) < 256:
+        return out, {"mask_px": int(mask.sum()), "sigma": float(sigma)}
+    m = mask.astype(np.float32)
+    num = cv2.GaussianBlur(out * m, (0, 0), float(sigma))
+    den = cv2.GaussianBlur(m, (0, 0), float(sigma))
+    smooth = num / np.maximum(den, 1e-5)
+    out[mask] = (0.78 * smooth + 0.22 * out)[mask]
+    return np.clip(out, 0.0, 1.0).astype(np.float32), {
+        "mask_px": int(mask.sum()),
+        "sigma": float(sigma),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Full Stage 1 Entry Point
 # ---------------------------------------------------------------------------
