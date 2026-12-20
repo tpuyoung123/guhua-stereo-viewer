@@ -529,7 +529,7 @@ button {
 }
 
 .control-panel.collapsed {
-  transform: translateX(calc(100% + 34px));
+  transform: translateX(calc(100% + 19px));
 }
 
 .panel-toggle {
@@ -975,6 +975,10 @@ input[type="range"]::-moz-range-thumb {
     max-height: calc(100vh - 142px);
   }
 
+  .control-panel.collapsed {
+    transform: translateX(calc(100% + 13px));
+  }
+
   .minimap-dock {
     left: 14px;
     bottom: 14px;
@@ -1037,6 +1041,54 @@ input[type="range"]::-moz-range-thumb {
 
   .control-panel {
     width: min(300px, calc(100vw - 28px));
+  }
+}
+
+@media (max-width: 560px) {
+  .top-bar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .brand {
+    flex: 0 0 auto;
+  }
+
+  .brand-copy h1 {
+    font-size: 15px;
+    letter-spacing: 0.06em;
+  }
+
+  .segmented {
+    display: none;
+  }
+
+  .top-actions {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .scene-picker {
+    flex: 1 1 80px;
+    min-width: 0;
+  }
+
+  .top-bar .select {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    height: 32px;
+    padding: 0 24px 0 9px;
+    font-size: 11.5px;
+    background-position: right 8px center;
+  }
+
+  .text-btn {
+    height: 32px;
+    padding: 0 6px;
+    font-size: 11.5px;
   }
 }
 

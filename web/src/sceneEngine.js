@@ -101,6 +101,7 @@ export class GuofengSceneEngine {
     this.mediaRecorder = null;
     this.recordedChunks = [];
     this.isRecording = false;
+    this._recordTrack = null;
 
     // Timing & telemetry
     this.clock = new THREE.Clock();
@@ -152,6 +153,8 @@ export class GuofengSceneEngine {
       if (dragAction === "orbit") {
         this.camTarget.yaw = THREE.MathUtils.clamp(this.camTarget.yaw - dx * 1.45, -this.maxYaw, this.maxYaw);
         this.camTarget.pitch = THREE.MathUtils.clamp(this.camTarget.pitch + dy * 0.95, -this.maxPitch, this.maxPitch);
+        this._clampZoom();
+        this._clampPan();
       } else {
         // World-accurate drag panning scaled to current frustum height & width
         const dist = 3.05 / this.camTarget.zoom;
@@ -178,7 +181,8 @@ export class GuofengSceneEngine {
         e.preventDefault();
         if (this.activeCinematic) this.stopCinematic();
         const factor = Math.exp(-e.deltaY * 0.0012);
-        this.camTarget.zoom = THREE.MathUtils.clamp(this.camTarget.zoom * factor, this.getCoverZoom(), 4.2);
+        const minZoom = this.getCoverZoom(this.camTarget.yaw, this.camTarget.pitch);
+        this.camTarget.zoom = THREE.MathUtils.clamp(this.camTarget.zoom * factor, minZoom, 4.2);
         this._clampPan();
       },
       { passive: false }
@@ -195,18 +199,51 @@ export class GuofengSceneEngine {
     });
   }
 
-  getCoverZoom() {
+  getCoverZoom(yaw = this.camTarget.yaw, pitch = this.camTarget.pitch) {
+    // Required zoom so all four viewport corners hit the painting plane inside its bounds.
     const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
-    const visHAt1 = 2 * 3.05 * tanHalf;
-    const visWAt1 = visHAt1 * Math.max(0.1, this.camera.aspect);
-    const zH = visHAt1 / Math.max(0.1, this.planeH);
-    const zW = visWAt1 / Math.max(0.1, this.planeW);
-    return Math.max(zH, zW) * (1 + this.boundaryDeadZone);
+    const aspect = Math.max(0.1, this.camera.aspect);
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const ux = sy * cp, uy = sp, uz = cy * cp;
+    const fx = -ux, fy = -uy, fz = -uz;
+    let rx = -fz, ry = 0, rz = fx;
+    const rlen = Math.hypot(rx, ry, rz) || 1;
+    rx /= rlen; rz /= rlen;
+    const upx = ry * fz - rz * fy;
+    const upy = rz * fx - rx * fz;
+    const upz = rx * fy - ry * fx;
+    let maxRatio = 0;
+    for (const nx of [-1, 1]) {
+      for (const ny of [-1, 1]) {
+        let dx = fx + rx * nx * tanHalf * aspect + upx * ny * tanHalf;
+        let dy = fy + ry * nx * tanHalf * aspect + upy * ny * tanHalf;
+        let dz = fz + rz * nx * tanHalf * aspect + upz * ny * tanHalf;
+        const len = Math.hypot(dx, dy, dz) || 1;
+        dx /= len; dy /= len; dz /= len;
+        if (dz >= -1e-4) {
+          maxRatio = Math.max(maxRatio, 50);
+          continue;
+        }
+        const t = -uz / dz;
+        const hx = ux + dx * t;
+        const hy = uy + dy * t;
+        maxRatio = Math.max(
+          maxRatio,
+          Math.abs(hx) / Math.max(0.1, this.planeW * 0.5),
+          Math.abs(hy) / Math.max(0.1, this.planeH * 0.5)
+        );
+      }
+    }
+    return Math.max(0.5, 3.05 * maxRatio * (1 + this.boundaryDeadZone));
   }
 
   _clampZoom() {
-    const minZoom = this.getCoverZoom();
-    this.camHome.zoom = THREE.MathUtils.clamp(this.camHome.zoom, minZoom, 4.2);
+    this.camHome.zoom = THREE.MathUtils.clamp(
+      this.camHome.zoom,
+      this.getCoverZoom(this.camHome.yaw, this.camHome.pitch),
+      4.2
+    );
+    const minZoom = this.getCoverZoom(this.camTarget.yaw, this.camTarget.pitch);
     this.camTarget.zoom = THREE.MathUtils.clamp(this.camTarget.zoom, minZoom, 4.2);
     this.camCurrent.zoom = THREE.MathUtils.clamp(this.camCurrent.zoom, minZoom, 4.2);
   }
@@ -413,7 +450,7 @@ export class GuofengSceneEngine {
       this.camHome = { yaw: 0.0, pitch: 0.0, zoom: 1.05, panX: 0.0, panY: 0.0 };
     }
     this._buildBackdrop();
-    const minZoom = this.getCoverZoom();
+    const minZoom = this.getCoverZoom(this.camHome.yaw, this.camHome.pitch);
     this.camHome.zoom = Math.max(this.camHome.zoom, minZoom);
     this.camTarget = { ...this.camHome };
     this.camCurrent = { ...this.camHome };
@@ -799,17 +836,20 @@ export class GuofengSceneEngine {
     Object.assign(this.camTarget, partial);
     this.camTarget.yaw = THREE.MathUtils.clamp(this.camTarget.yaw, -this.maxYaw, this.maxYaw);
     this.camTarget.pitch = THREE.MathUtils.clamp(this.camTarget.pitch, -this.maxPitch, this.maxPitch);
+    const minZoom = this.getCoverZoom(this.camTarget.yaw, this.camTarget.pitch);
     if (typeof this.camTarget.zoom === "number") {
-      this.camTarget.zoom = THREE.MathUtils.clamp(this.camTarget.zoom, this.getCoverZoom(), 4.2);
+      this.camTarget.zoom = THREE.MathUtils.clamp(this.camTarget.zoom, minZoom, 4.2);
+    } else {
+      this.camTarget.zoom = Math.max(this.camTarget.zoom, minZoom);
     }
     this._clampPan();
   }
 
   resetCamera() {
     this.camTarget = { ...this.camHome };
-    this._clampZoom();
     this.camTarget.yaw = THREE.MathUtils.clamp(this.camTarget.yaw, -this.maxYaw, this.maxYaw);
     this.camTarget.pitch = THREE.MathUtils.clamp(this.camTarget.pitch, -this.maxPitch, this.maxPitch);
+    this._clampZoom();
     this._clampPan();
   }
 
@@ -849,7 +889,14 @@ export class GuofengSceneEngine {
 
   startRecording(onStop) {
     if (this.isRecording) return false;
-    const stream = this.canvas.captureStream(60);
+    let stream = this.canvas.captureStream(0);
+    const track = stream.getVideoTracks()[0];
+    if (track && typeof track.requestFrame === "function") {
+      this._recordTrack = track;
+    } else {
+      this._recordTrack = null;
+      stream = this.canvas.captureStream(60);
+    }
     const mimeCandidates = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
     const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
     this.recordedChunks = [];
@@ -870,10 +917,12 @@ export class GuofengSceneEngine {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       this.isRecording = false;
+      this._recordTrack = null;
       if (onStop) onStop();
     };
     this.mediaRecorder.start(250);
     this.isRecording = true;
+    if (this._recordTrack) this._recordTrack.requestFrame();
     return true;
   }
 
@@ -1045,8 +1094,14 @@ export class GuofengSceneEngine {
 
     const hoverYaw = this.state.hoverParallax && !this.activeCinematic ? -this.pointerNorm.x * 0.025 : 0;
     const hoverPitch = this.state.hoverParallax && !this.activeCinematic ? this.pointerNorm.y * 0.015 : 0;
-    const targetYaw = THREE.MathUtils.clamp(this.camTarget.yaw + hoverYaw, -this.maxYaw, this.maxYaw);
-    const targetPitch = THREE.MathUtils.clamp(this.camTarget.pitch + hoverPitch, -this.maxPitch, this.maxPitch);
+    // Sub-pixel recording heartbeat keeps MediaRecorder receiving fresh frames on a static view.
+    const recordHeartbeat = this.isRecording && !this.activeCinematic ? 0.002 : 0;
+    const recordYaw = recordHeartbeat ? Math.sin(this.elapsed * 5.2) * recordHeartbeat : 0;
+    const recordPitch = recordHeartbeat ? Math.cos(this.elapsed * 4.1) * recordHeartbeat * 0.4 : 0;
+    const safeYaw = THREE.MathUtils.clamp(this.camTarget.yaw, -this.maxYaw + 0.004, this.maxYaw - 0.004);
+    const safePitch = THREE.MathUtils.clamp(this.camTarget.pitch, -this.maxPitch + 0.002, this.maxPitch - 0.002);
+    const targetYaw = THREE.MathUtils.clamp(safeYaw + hoverYaw + recordYaw, -this.maxYaw, this.maxYaw);
+    const targetPitch = THREE.MathUtils.clamp(safePitch + hoverPitch + recordPitch, -this.maxPitch, this.maxPitch);
 
     this.camCurrent.yaw = THREE.MathUtils.lerp(this.camCurrent.yaw, targetYaw, damp);
     this.camCurrent.pitch = THREE.MathUtils.lerp(this.camCurrent.pitch, targetPitch, damp);
@@ -1070,6 +1125,11 @@ export class GuofengSceneEngine {
 
     this.renderer.setRenderTarget(null);
     this._renderAllPasses();
+    if (this.isRecording && this._recordTrack) {
+      try {
+        this._recordTrack.requestFrame();
+      } catch {}
+    }
 
     if (this.onStateChange) {
       const zoomBoost = THREE.MathUtils.clamp((this.camCurrent.zoom - 1.1) / 1.6, 0.0, 1.0);
