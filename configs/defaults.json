@@ -1,0 +1,82 @@
+{
+  "pipeline": "layering",
+  "stage1": {
+    "marigold": "Depth v1.1, 4 steps x 4 ensemble @768 fp16",
+    "semantics": "CLPD SegFormer-B5 (15 classes, 512px sliding window)",
+    "detail_depth": "DA3MONO-Large masked multi-scale (756 macro / 1008 ref)",
+    "edge": "2-pass CUDA joint bilateral (r=6/3)"
+  },
+  "stage2": {
+    "num_layers": 3,
+    "work_max_side": 1024,
+    "barrier_floor": 0.25,
+    "mix_weights": [
+      0.25,
+      0.375,
+      0.375
+    ],
+    "merge": {
+      "vfrac_min": 0.3,
+      "ovx_min": 0.18,
+      "dc_max": 38.0,
+      "ddm_max": 0.11,
+      "dd16_max": 0.5,
+      "l_rel_margin": 28.0,
+      "blen_min": 4.0,
+      "rounds": 2
+    },
+    "features": {
+      "clpd_tree_vote": true,
+      "clpd_tree_root_ground": true,
+      "clpd_tree_fill_holes": true,
+      "clpd_hole_fill": true,
+      "clpd_hole_force": true,
+      "min_block_area": 0.001,
+      "min_group_frac": 0.03,
+      "split_gc": true,
+      "split_gc_seed_w": 40.0,
+      "edge_refine": true,
+      "edge_guide_eps": 0.008,
+      "edge_smooth_sigma": 0.8,
+      "lowtex_sem_constraint": true,
+      "lowtex_grad_pct": 35.0,
+      "lowtex_sky_top_frac": 0.01,
+      "lowtex_water_max_area": 0.08,
+      "lowtex_water_min_purity": 0.65
+    },
+    "graphcut": {
+      "lam": 2.0,
+      "sigma": 0.18,
+      "q": 75,
+      "R": 4,
+      "tc": 32.0,
+      "tdm": 0.045,
+      "td16": 0.3,
+      "barrier_beta": 1.0,
+      "barrier_mode": "zone"
+    }
+  },
+  "timings_seconds_1792x1024": {
+    "stage1_depth_s": "18-25 (mean 22.7)",
+    "dav2_small_cold_s": "4-5 first load, ~0.2 cached (DAV2-Large: 0.75)",
+    "stage2_s": "2.4-3.5",
+    "depth_plus_layering_cold_s": "24-30",
+    "full_lama_uhd_s": "38-45",
+    "full_sdxl_uhd_estimated_s": "180-270"
+  },
+  "models_dir": "models/",
+  "depth_fusion": {
+    "mode": "D",
+    "ink_weight": 0.1,
+    "ink_prior": "ink_prior_v2(r_tex=16, framing=gaoyuan) + void_prior(r_flat=24) + apply_void(strength=0.85)",
+    "dav2_model": "Depth-Anything-V2-Small-hf",
+    "dav2_size": 1036,
+    "env": {
+      "DEPTH_MODE": "D",
+      "DEPTH_USE_PRIOR": "1",
+      "DEPTH_USE_AUX": "1",
+      "DEPTH_AUX_MODEL": "Depth-Anything-V2-Small-hf",
+      "DEPTH_AUX_MODEL_DIR": "(optional override)"
+    }
+  }
+}

@@ -7,25 +7,23 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.ruff_cache/
 *.egg-info/
 build/
 dist/
+.coverage
+htmlcov/
 
-# 生成产物与模型权重（原始画作 assets/raw 除外）
+# Generated artifacts, model weights, external clones
 outputs/
 models/
-
-# 规划/调研等过程文档（仅保留本地）
-项目规划_*.md
-单图深度渲染研究调研_*.md
-
-# 临时与本地工具
 tmp/
-.workbuddy-ai/
-*.log
+vendor/
+web/assets/scenes/
 
-# 系统与编辑器
-.DS_Store
-Thumbs.db
-.idea/
-.vscode/
+# Local experiments, scripts, data, reference repo, docs and web placeholder
+experiments/
+docs/
+assets/
+scripts/
+patches/

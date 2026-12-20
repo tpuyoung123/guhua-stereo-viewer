@@ -4,10 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "guhua-pipeline"
-version = "0.2.0"
-description = "6.3 古画立体浏览：单张山水画的分层深度视差离线烘焙管线"
+version = "1.0.0"
+description = "古画三层深度分层与立体浏览离线管线（深度先验融合 + 三层图割分层 + LDI 场景烘焙）"
 readme = "README.md"
 requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "guhua-stereo-viewer contributors" }]
+keywords = ["Chinese painting", "depth", "layer decomposition", "graph cut"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Graphics",
+]
 dependencies = [
     "numpy>=2.0",
     "opencv-contrib-python-headless>=4.10",
@@ -19,11 +27,26 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+scene = [
+    "scikit-image>=0.24",
+    "scipy>=1.11",
+    "diffusers>=0.30",
+    "accelerate>=0.33",
+    "huggingface-hub>=0.24",
+    "addict>=2.4",
+    "spandrel>=0.4",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+]
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
-[tool.setuptools]
-packages = ["pipeline"]
+[tool.setuptools.packages.find]
+include = ["src*"]
 
 [tool.ruff]
 line-length = 115
 target-version = "py310"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

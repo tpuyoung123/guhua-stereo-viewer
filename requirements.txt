@@ -1,3 +1,4 @@
+# Core dependencies
 numpy>=2.0
 opencv-contrib-python-headless>=4.10
 torch>=2.5
@@ -5,3 +6,19 @@ torchvision>=0.20
 transformers>=4.45
 pillow>=10.0
 safetensors>=0.4
+
+# Scene pipeline (Stage 1 composite depth / LDI / optional SDXL)
+scipy>=1.11
+scikit-image>=0.24
+diffusers>=0.30
+accelerate>=0.33
+huggingface-hub>=0.24
+addict>=2.4
+spandrel>=0.4
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.9
+
+# Optional upstream components (install separately to avoid dependency downgrades):
+#   pip install --no-deps simple-lama-inpainting>=0.1.2
+#   pip install --no-deps git+https://github.com/ByteDance-Seed/Depth-Anything-3.git

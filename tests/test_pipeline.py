@@ -10,8 +10,9 @@ import unittest
 import cv2
 import numpy as np
 
-from pipeline import depth_optimize, ink_layers, ink_prior, layer_order, object_masks
-from pipeline.common import box_filter, colorize, guided_filter, label, percentile_norm
+from src.core.common import box_filter, colorize, guided_filter, label, percentile_norm
+from src.depth import optimize as depth_optimize, prior as ink_prior
+from src.layering import masks as object_masks, order as layer_order, regions as ink_layers
 
 
 def _synthetic_painting(h: int = 160, w: int = 200) -> np.ndarray:
@@ -167,6 +168,78 @@ class ObjectMasksTest(unittest.TestCase):
         self.assertEqual(len(info), 1)
         self.assertTrue((obj == 1).all())
         self.assertEqual(info[0]["mask"], 1)
+
+
+class AutoGroupTest(unittest.TestCase):
+    def test_optimal_1d_clusters(self):
+        from src.layering.grouping import optimal_1d_clusters
+        vals = np.array([0.10, 0.12, 0.50, 0.52, 0.90, 0.92], np.float32)
+        assign = optimal_1d_clusters(vals, np.ones(6, np.float32), k=3)
+        self.assertEqual(list(assign), [0, 0, 1, 1, 2, 2])
+
+    def test_build_units_merges_object_regions(self):
+        from src.layering.grouping import build_units
+        labels = np.ones((40, 60), np.int32)
+        labels[:, 20:30] = 2
+        labels[:, 30:] = 3
+        objects = np.zeros((40, 60), np.int32)
+        objects[:, 20:] = 1          # 对象1 主体 id3(占 75%) + id2(占 25%) -> 应合并
+        unit_labels, unit_regions = build_units(labels, objects)
+        self.assertEqual(len(unit_regions), 2)
+        self.assertIn([2, 3], list(unit_regions.values()))
+        self.assertTrue((unit_labels[:, 20:] == unit_labels[0, 20]).all())
+
+
+class ExportWebTest(unittest.TestCase):
+    def test_bake_scene_manifest(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from src.export import web as export_web
+
+        with tempfile.TemporaryDirectory() as td:
+            scene_dir = Path(td) / "demo_scene"
+            (scene_dir / "layers3").mkdir(parents=True)
+            h, w = 32, 48
+            bgr = np.full((h, w, 3), 180, np.uint8)
+            cv2.imwrite(str(scene_dir / "original.jpg"), bgr)
+            d = np.linspace(0, 1, h * w, dtype=np.float32).reshape(h, w)
+            cv2.imwrite(str(scene_dir / "depth16.png"), (d * 65535).round().astype(np.uint16))
+            cv2.imwrite(str(scene_dir / "depth_model16.png"), (d * 65535).round().astype(np.uint16))
+            cv2.imwrite(str(scene_dir / "normal.png"), np.full((h, w, 3), 128, np.uint8))
+            labels = np.ones((h, w), np.uint8)
+            labels[:, w // 2:] = 2
+            cv2.imwrite(str(scene_dir / "labels.png"), labels)
+            rgba = np.dstack([bgr, np.full((h, w), 255, np.uint8)])
+            for name in ("far", "mid", "near"):
+                cv2.imwrite(str(scene_dir / "layers3" / f"{name}.png"), rgba)
+            cv2.imwrite(str(scene_dir / "layers3" / "inpaint_mask.png"), np.zeros((h, w), np.uint8))
+            (scene_dir / "layers3" / "layers3.json").write_text(json.dumps({
+                "groups": {"near": [2], "mid": [], "far": [1]},
+                "shift_px": {"near": 24, "mid": 10, "far": 3},
+                "coverage": {"near": 0.5, "mid": 0.0}, "inpainted_fraction": 0.01,
+            }), encoding="utf-8")
+            (scene_dir / "scene.json").write_text(json.dumps({
+                "image": {"file": "original.jpg", "width": w, "height": h},
+                "optimize": {"alpha": 0.35, "framing": "gaoyuan", "void_strength": 0.85},
+                "layers": [{"id": 1, "level": 0.2, "contact_y": 0.3, "area": 0.5},
+                           {"id": 2, "level": 0.8, "contact_y": 0.9, "area": 0.5}],
+                "max_shift_px": 80,
+            }), encoding="utf-8")
+
+            out_root = Path(td) / "web"
+            manifest = export_web.bake_scene(scene_dir, out_root, max_side=64, quality=80,
+                                             overview_size=32)
+            self.assertEqual(manifest["id"], "demo_scene")
+            self.assertEqual(manifest["layout"], "single")
+            zone = manifest["zones"][0]
+            self.assertEqual([l["name"] for l in zone["layers"]], ["far", "mid", "near"])
+            self.assertEqual(zone["layers"][2]["shiftPx"], 24)
+            self.assertIn("inpaintMask", zone["assets"])
+            for rel in ("manifest.json", "overview.jpg", "depth.png", "inpaint_mask.png",
+                        "layers/far.webp", "layers/mid.webp", "layers/near.webp"):
+                self.assertTrue((out_root / "demo_scene" / rel).exists(), rel)
 
 
 if __name__ == "__main__":
