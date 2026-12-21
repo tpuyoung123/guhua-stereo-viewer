@@ -14,6 +14,7 @@ End-to-end offline preprocessing for Guofeng Scroll 3D (True-Depth Occlusion-Awa
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import time
@@ -191,7 +192,7 @@ def run_scene_pipeline(
         notify("zones_lama", pct, f"分区 {z_idx + 1}/{len(zone_defs)} · K={k_layers} 真深度 LDI + LaMa")
 
         x0, y0, x1, y1 = zdef["x0"], zdef["y0"], zdef["x1"], zdef["y1"]
-        native_crop = full_rgb[y0:y1, x0:x1]
+        native_crop = full_rgb[y0:y1, x0:x1].copy()
         base_rgb = _fit_multiple8(native_crop, zone_base_max)
         bh, bw = base_rgb.shape[:2]
 
@@ -288,6 +289,27 @@ def run_scene_pipeline(
         )
 
     lama.release()
+
+    # Release large Stage-1/2 host buffers before loading SDXL (keeps peak RAM low on 16GB machines)
+    depth_meta = dres.get("meta", {})
+    overview_w, overview_h = overview_rgb.shape[1], overview_rgb.shape[0]
+    da3_model_name = depth_meta.get("da3", {}).get("model")
+    if not da3_model_name:
+        da3_key = Path(str(getattr(cfg, "da3_model", "da3-small"))).name
+        da3_model_name = DA3_LABELS.get(da3_key, da3_key)
+    if da3_model_name == "missing":
+        da3_model_name = "Marigold-fallback"
+    del full_rgb, pil_full, dres, depth_ref, depth_work, depth_mari_work
+    del sem_work, sem_ref, sky_hard_ref, overview_rgb, ov_depth
+    del global_labels_ref, depth_fused_ref, depth_raw_aux, depth_render_ref, water_global_ref
+    try:
+        del z_depth, z_labels, z_sem, z_water, z_mari, z_fg, occ_all, sheets, lama_rgbs, trad_rgbs
+        del native_crop, base_rgb
+    except NameError:
+        pass
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     # ---- Stage 3b: Native-Res Tiled SDXL-Inpainting 1.0 on Type-2 Occlusion Bands Only! ----
     notify("sdxl_inpaint", 0.54, "阶段3 · 分块 SDXL-Inpainting 1.0 遮挡带笔触生成 + 拉普拉斯无缝融合")
@@ -434,12 +456,6 @@ def run_scene_pipeline(
     timings["total_s"] = round(time.perf_counter() - t_total_start, 2)
     peak_vram_mb = round(torch.cuda.max_memory_allocated() / (1024**2), 1) if torch.cuda.is_available() else 0.0
 
-    da3_model_name = dres["meta"].get("da3", {}).get("model")
-    if not da3_model_name:
-        da3_key = Path(str(getattr(cfg, "da3_model", "da3-small"))).name
-        da3_model_name = DA3_LABELS.get(da3_key, da3_key)
-    if da3_model_name == "missing":
-        da3_model_name = "Marigold-fallback"
     manifest = {
         "version": 8,
         "paradigm": "true-depth-ldi",
@@ -455,7 +471,7 @@ def run_scene_pipeline(
         "thresholds": thresholds,
         "ldiMeta": ldi_meta,
         "stage2DepthFusion": depth_fusion_meta,
-        "depthMeta": dres["meta"],
+        "depthMeta": depth_meta,
         "depthMethods": {
             "m1_vit": {
                 "label": "复合真深度 (Marigold v1.1 + 掩码DA3 + CLPD + 边缘吸附)",
@@ -475,8 +491,8 @@ def run_scene_pipeline(
             "depthM1": "depth_m1_overview.jpg",
             "clpdSemVis": "clpd_sem_overview.jpg",
             "paperGrain": "paper_grain.png",
-            "width": overview_rgb.shape[1],
-            "height": overview_rgb.shape[0],
+            "width": overview_w,
+            "height": overview_h,
         },
         "zones": zones_manifest,
         "models": {
