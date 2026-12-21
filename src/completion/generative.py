@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import gc
 import logging
+from pathlib import Path
 from typing import Optional, Tuple
 
 import cv2
@@ -257,6 +258,38 @@ class GenerativeBandInpainter:
         self._sd15_pipe = None
         self._sd15_checked = False
 
+    def _load_sdxl_disk_offload(self, sdxl_dir: Path, dtype: torch.dtype):
+        """Low-host-RAM SDXL loading: UNet/VAE stream straight to GPU, TextEncoders keep mmap weights on disk."""
+        from accelerate import disk_offload
+        from diffusers import AutoencoderKL, StableDiffusionXLInpaintPipeline, UNet2DConditionModel
+        from transformers import CLIPTextModel, CLIPTextModelWithProjection, CLIPTokenizer
+
+        offload_dir = Path(getattr(self.config, "sdxl_offload_dir", "") or (sdxl_dir / "sdxl-offload-cache"))
+        offload_dir.mkdir(parents=True, exist_ok=True)
+        dev_name = str(self.config.device)
+        gpu_index = int(dev_name.split(":")[1]) if ":" in dev_name else 0
+        dev = torch.device(dev_name if ":" in dev_name else f"cuda:{gpu_index}")
+        variant = "fp16" if dtype == torch.float16 else None
+        common = dict(torch_dtype=dtype, variant=variant, local_files_only=True, low_cpu_mem_usage=True)
+
+        logger.info("[GenerativeBand] Loading SDXL with GPU streaming + disk-offloaded TextEncoders (dir=%s)", offload_dir)
+        unet = UNet2DConditionModel.from_pretrained(str(sdxl_dir), subfolder="unet", device_map=gpu_index, **common)
+        vae = AutoencoderKL.from_pretrained(str(sdxl_dir), subfolder="vae", device_map=gpu_index, **common)
+        te1 = CLIPTextModel.from_pretrained(str(sdxl_dir / "text_encoder"), **common)
+        te2 = CLIPTextModelWithProjection.from_pretrained(str(sdxl_dir / "text_encoder_2"), **common)
+        for name, mod in (("text_encoder", te1), ("text_encoder_2", te2)):
+            disk_offload(mod, str(offload_dir / name), execution_device=dev, offload_buffers=False)
+            logger.info("[GenerativeBand] %s disk-offloaded to %s (param device=%s)",
+                        name, offload_dir / name, next(mod.parameters()).device)
+        tok1 = CLIPTokenizer.from_pretrained(str(sdxl_dir / "tokenizer"), local_files_only=True)
+        tok2 = CLIPTokenizer.from_pretrained(str(sdxl_dir / "tokenizer_2"), local_files_only=True)
+        pipe = StableDiffusionXLInpaintPipeline.from_pretrained(
+            str(sdxl_dir), unet=unet, vae=vae, text_encoder=te1, text_encoder_2=te2,
+            tokenizer=tok1, tokenizer_2=tok2, **common,
+        )
+        pipe._guhua_disk_offload = True
+        return pipe
+
     def _load_sdxl_pipe(self):
         if self._sdxl_checked:
             return self._sdxl_pipe
@@ -273,18 +306,33 @@ class GenerativeBandInpainter:
             from diffusers import StableDiffusionXLInpaintPipeline, DPMSolverMultistepScheduler
 
             dtype = torch.float16 if self.config.device == "cuda" else torch.float32
-            logger.info("[GenerativeBand] Loading native SDXL-Inpainting 1.0 (FP16 + CPU offload) from %s ...", sdxl_dir)
-            pipe = StableDiffusionXLInpaintPipeline.from_pretrained(
-                str(sdxl_dir),
+            mode = str(getattr(self.config, "sdxl_offload_mode", "disk") or "disk").lower()
+            win_kwargs = dict(
                 torch_dtype=dtype,
                 variant="fp16" if dtype == torch.float16 else None,
                 local_files_only=True,
+                low_cpu_mem_usage=True,
             )
+            pipe = None
+            disk_offload_ok = False
+            if self.config.device == "cuda" and mode == "disk":
+                try:
+                    pipe = self._load_sdxl_disk_offload(sdxl_dir, dtype)
+                    disk_offload_ok = True
+                except Exception as disk_exc:
+                    logger.warning(
+                        "[GenerativeBand] SDXL disk/mmap offload load failed (%s); falling back to CPU offload", disk_exc
+                    )
+                    pipe = None
+            if pipe is None:
+                logger.info("[GenerativeBand] Loading native SDXL-Inpainting 1.0 (FP16 + CPU offload) from %s ...", sdxl_dir)
+                pipe = StableDiffusionXLInpaintPipeline.from_pretrained(str(sdxl_dir), **win_kwargs)
             pipe.scheduler = DPMSolverMultistepScheduler.from_config(
                 pipe.scheduler.config, use_karras_sigmas=True
             )
             if self.config.device == "cuda":
-                pipe.enable_model_cpu_offload()
+                if not disk_offload_ok:
+                    pipe.enable_model_cpu_offload()
                 if hasattr(pipe, "vae"):
                     try:
                         pipe.vae.enable_tiling()

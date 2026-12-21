@@ -77,3 +77,5 @@ class PipelineConfig:
     marigold_batch_decode: bool = field(
         default_factory=lambda: os.environ.get("MARIGOLD_BATCH_DECODE", "1") == "1"
     )
+    sdxl_offload_mode: str = field(default_factory=lambda: os.environ.get("SDXL_OFFLOAD_MODE", "disk").lower())
+    sdxl_offload_dir: str = field(default_factory=lambda: os.environ.get("SDXL_OFFLOAD_DIR", ""))

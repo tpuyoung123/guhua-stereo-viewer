@@ -69,7 +69,7 @@ uv pip install --python .venv/Scripts/python.exe -e ".[dev,scene]"
 | CLPD SegFormer-B5 | `models/clpd-segformer-b5/` | 15 类山水语义 |
 | DA3 深度模型 | `models/da3-small/`（默认）、`models/da3-base/`、`models/da3mono-large/` | Stage 1 掩码多尺度细节深度（`--da3-model` 或 `DA3_MODEL` 切换） |
 | big-lama | `models/big-lama.pt` | 隐藏带遮挡补全（`--no-sd` 时仍需） |
-| SDXL-Inpainting（可选） | `models/sdxl-inpaint/` | 隐藏带生成式补全（建议 ≥12–16GB 可用内存） |
+| SDXL-Inpainting（可选） | `models/sdxl-inpaint/` | 隐藏带生成式补全（默认磁盘 mmap 卸载 TextEncoder，offload 缓存约 1.9GB） |
 | SlimSAM-uniform-77（可选） | `models/SlimSAM-uniform-77/` | 本地对象掩码工具 |
 
 ### 3. 运行
@@ -117,8 +117,10 @@ npm run preview      # http://localhost:4173，自动托管 ../outputs/scenes
 | `MARIGOLD_ATTENTION_SLICING` | `0` | 设为 `1` 启用省显存 attention slicing（更慢） |
 | `MARIGOLD_CHANNELS_LAST` | `1` | UNet/VAE channels_last 布局 |
 | `MARIGOLD_BATCH_DECODE` | `1` | 集成成员批量 VAE 解码/去噪（`0` 逐成员执行） |
+| `SDXL_OFFLOAD_MODE` | `disk` | SDXL 加载方式：`disk`=组件级 GPU 流式+TextEncoder 磁盘 mmap 卸载；`cpu`=旧版整管线 CPU offload |
+| `SDXL_OFFLOAD_DIR` | `models/sdxl-inpaint/sdxl-offload-cache` | TextEncoder mmap 卸载缓存目录（首次约 1.9GB，可复用） |
 
-`run_scene` 的 `--no-sd` 使用 LaMa 回退补全（16GB 内存主机推荐）；去掉 `--no-sd` 对 Type-2 隐藏带启用分块 SDXL-Inpainting。
+`run_scene` 的 `--no-sd` 使用 LaMa 回退补全；去掉 `--no-sd` 对 Type-2 隐藏带启用分块 SDXL-Inpainting（默认 `SDXL_OFFLOAD_MODE=disk`：UNet/VAE 通过 `device_map` 流式直载 GPU，TextEncoder 用 `accelerate.disk_offload` mmap 到磁盘，降低主机内存占用）。
 
 ## 实验结论摘要
 
@@ -141,7 +143,7 @@ python tests/colorblocks.py --image path/to/painting.jpg --out outputs/demo_colo
 
 ## 已知限制
 
-- 全量 SDXL+UHD 在本机 16GB 内存下不稳定，建议 `--no-sd` 或更大内存环境。
+- SDXL 启用方式：默认 `SDXL_OFFLOAD_MODE=disk` 时 UNet/VAE 直载 GPU、TextEncoder 走 mmap 磁盘卸载；实测加载后主机 RSS 约 0.8GB（复用缓存时峰值约 1.9GB），8GB 显存单块 512 推理峰值约 6.0GB。若主机内存仍吃紧，保留 `--no-sd` 使用 LaMa 回退。
 - 真实古画需先裁画心/屏蔽装裱边并处理大面积留白，当前默认在生成图上表现最佳。
 - 低纹理雾/湖场景（如 n03/n05/n06/n10）的大矩形色块与直边仍未完全消除。
 - 前端为纯静态场景浏览，仅保留场景加载、视图/渲染、左右对照、氛围、运镜与录制；在线提交新图需另行提供处理后端并生成场景目录。
