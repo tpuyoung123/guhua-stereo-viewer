@@ -1,9 +1,9 @@
 {
   "pipeline": "layering",
   "stage1": {
-    "marigold": "Depth v1.1, 4 steps x 4 ensemble @768 fp16",
+    "marigold": "Depth v1.1, 3 steps x 2 ensemble @768 fp16 (batch decode, channels_last, no attention slicing)",
     "semantics": "CLPD SegFormer-B5 (15 classes, 512px sliding window)",
-    "detail_depth": "DA3MONO-Large masked multi-scale (756 macro / 1008 ref)",
+    "detail_depth": "DA3 masked multi-scale (default DA3-Small; optional da3-base / da3mono-large; 756 macro / 1008 ref)",
     "edge": "2-pass CUDA joint bilateral (r=6/3)"
   },
   "stage2": {

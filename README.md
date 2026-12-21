@@ -9,7 +9,7 @@
 输入山水画
  ├─[1] 复合深度与语义（src/depth/engine.py）
  │     Marigold Depth v1.1 + CLPD SegFormer-B5 (15 类)
- │     + DA3MONO-Large 掩码多尺度 + 绘画先验 + CUDA 联合双边边缘吸附
+ │     + DA3 掩码多尺度（默认 Small，可切 Base/Large）+ 绘画先验 + CUDA 联合双边边缘吸附
  ├─[2] 深度增强（src/depth/fusion.py）
  │     Dc = percentile_norm(0.9·Dref_q + 0.1·Ink/Void 先验)
  │     depth_raw = DAV2-Small 原始深度（可切换 Large）
@@ -67,7 +67,7 @@ uv pip install --python .venv/Scripts/python.exe -e ".[dev,scene]"
 | Depth Anything V2 Small / Large | `models/Depth-Anything-V2-Small-hf/`、`models/Depth-Anything-V2-Large-hf/` | 深度增强辅助 raw（默认 Small） |
 | Marigold Depth v1.1 | `models/marigold-depth-v1-1/` | Stage 1 全局深度 |
 | CLPD SegFormer-B5 | `models/clpd-segformer-b5/` | 15 类山水语义 |
-| DA3MONO-Large | `models/da3mono-large/` | Stage 1 掩码多尺度细节深度 |
+| DA3 深度模型 | `models/da3-small/`（默认）、`models/da3-base/`、`models/da3mono-large/` | Stage 1 掩码多尺度细节深度（`--da3-model` 或 `DA3_MODEL` 切换） |
 | big-lama | `models/big-lama.pt` | 隐藏带遮挡补全（`--no-sd` 时仍需） |
 | SDXL-Inpainting（可选） | `models/sdxl-inpaint/` | 隐藏带生成式补全（建议 ≥12–16GB 可用内存） |
 | SlimSAM-uniform-77（可选） | `models/SlimSAM-uniform-77/` | 本地对象掩码工具 |
@@ -110,6 +110,13 @@ npm run preview      # http://localhost:4173，自动托管 ../outputs/scenes
 | `DEPTH_AUX_MODEL` | `Depth-Anything-V2-Small-hf` | 可切换 `Depth-Anything-V2-Large-hf` |
 | `DEPTH_AUX_MODEL_DIR` | — | 显式指定 DAV2 权重目录 |
 | `DEPTH_PRIOR_WEIGHT` | `0.1` | Ink/Void 融合权重 |
+| `DA3_MODEL` | `da3-small` | DA3 权重目录名：`da3-small` / `da3-base` / `da3mono-large` |
+| `MARIGOLD_STEPS` | `3` | Marigold 去噪步数（原 4） |
+| `MARIGOLD_ENSEMBLE` | `2` | Marigold 集成数（原 4） |
+| `MARIGOLD_RESOLUTION` | `768` | Marigold 处理分辨率（降至 640/704 会损失细节，不建议） |
+| `MARIGOLD_ATTENTION_SLICING` | `0` | 设为 `1` 启用省显存 attention slicing（更慢） |
+| `MARIGOLD_CHANNELS_LAST` | `1` | UNet/VAE channels_last 布局 |
+| `MARIGOLD_BATCH_DECODE` | `1` | 集成成员批量 VAE 解码/去噪（`0` 逐成员执行） |
 
 `run_scene` 的 `--no-sd` 使用 LaMa 回退补全（16GB 内存主机推荐）；去掉 `--no-sd` 对 Type-2 隐藏带启用分块 SDXL-Inpainting。
 
@@ -141,4 +148,4 @@ python tests/colorblocks.py --image path/to/painting.jpg --out outputs/demo_colo
 
 ## 许可
 
-第三方模型与数据（Depth Anything V2、Marigold、CLPD、DA3MONO、LaMa、SDXL、SlimSAM；Cleveland Museum CC0 画作等）保留各自许可；模型权重与大型生成数据不随仓库分发。
+第三方模型与数据（Depth Anything V2、Marigold、CLPD、DA3、LaMa、SDXL、SlimSAM；Cleveland Museum CC0 画作等）保留各自许可；模型权重与大型生成数据不随仓库分发。

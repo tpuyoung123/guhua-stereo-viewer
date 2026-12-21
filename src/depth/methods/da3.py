@@ -1,9 +1,11 @@
 """
-Depth Anything 3 Monocular Large (DA3MONO-LARGE) Estimator (v7)
-===============================================================
-Next-generation DINOv2-L + DPT monocular depth foundation model from ByteDance Seed
-(`depth-anything/DA3MONO-LARGE`), delivering markedly stronger out-of-distribution
-generalization on paintings & cleaner global distant-to-near depth separation than DAV2.
+Depth Anything 3 (DA3) Monocular Depth Estimator
+================================================
+Loads a local DA3 checkpoint (default: DA3-Small, 34M params / 131 MB) from
+``config.models_dir / config.da3_model``. Supported layouts: ``da3-small``,
+``da3-base`` and ``da3mono-large`` (all use the same ``DepthAnything3Net``
+forward contract and positive relative-depth output; smaller DA3 models are
+Any-View variants whose main DPT head still predicts monocular depth).
 
 Handles ultra-wide and tall scrolls via overlapping ~1.35:1 windows with robust
 affine alignment + cosine window stitching, and exposes a reusable single-tile
@@ -15,6 +17,7 @@ from __future__ import annotations
 import gc
 import logging
 import time
+from pathlib import Path
 from typing import Optional, Tuple
 
 import cv2
@@ -40,28 +43,53 @@ def _robust_affine(src: np.ndarray, ref: np.ndarray) -> Tuple[float, float]:
     return a, r_med - a * s_med
 
 
+DA3_LABELS = {
+    "da3-small": "DA3-Small",
+    "da3-base": "DA3-Base",
+    "da3mono-large": "DA3MONO-Large",
+}
+DA3_FALLBACK_DIRS = ("da3-small", "da3mono-large", "da3-base")
+
+
 def load_da3_model(config: PipelineConfig):
     import json
     from safetensors.torch import load_file
     from depth_anything_3.cfg import create_object
 
-    local_dir = config.models_dir / "da3mono-large"
-    weight_path = local_dir / "model.safetensors"
-    cfg_path = local_dir / "config.json"
-    if not weight_path.exists() or not cfg_path.exists():
-        logger.warning("[DA3] Local weights not found at %s", local_dir)
+    preferred = str(getattr(config, "da3_model", "da3-small") or "da3-small")
+    pref_path = Path(preferred)
+    candidates = [pref_path if pref_path.is_absolute() else config.models_dir / pref_path]
+    for name in DA3_FALLBACK_DIRS:
+        d = config.models_dir / name
+        if d not in candidates:
+            candidates.append(d)
+    local_dir = None
+    for d in candidates:
+        if (d / "model.safetensors").exists() and (d / "config.json").exists():
+            local_dir = d
+            break
+    if local_dir is None:
+        logger.warning("[DA3] Local weights not found (tried %s)", ", ".join(str(c) for c in candidates))
         return None, "missing"
+    if local_dir != candidates[0]:
+        logger.warning("[DA3] Requested %s not found; falling back to %s", candidates[0], local_dir)
 
-    logger.info("[DA3] Loading DA3MONO-LARGE directly from %s on %s ...", local_dir, config.device)
-    meta = json.loads(cfg_path.read_text(encoding="utf-8"))
+    meta = json.loads((local_dir / "config.json").read_text(encoding="utf-8"))
+    model_id = str(meta.get("model_name", local_dir.name)).lower()
+    display = DA3_LABELS.get(model_id, DA3_LABELS.get(local_dir.name, local_dir.name))
     net = create_object(meta["config"])
-    sd = load_file(str(weight_path))
+    sd = load_file(str(local_dir / "model.safetensors"))
     # Strip leading "model." prefix if present from DepthAnything3 wrapper
     clean_sd = {(k[6:] if k.startswith("model.") else k): v for k, v in sd.items()}
-    net.load_state_dict(clean_sd, strict=False)
+    res = net.load_state_dict(clean_sd, strict=False)
+    n_params = sum(p.numel() for p in net.parameters()) / 1e6
+    logger.info(
+        "[DA3] Loading %s (%.1fM params) from %s on %s (missing=%d unexpected=%d)",
+        display, n_params, local_dir, config.device, len(res.missing_keys), len(res.unexpected_keys),
+    )
     net = net.to(device=torch.device(config.device))
     net.eval()
-    return net, "DA3MONO-Large"
+    return net, display
 
 
 def infer_da3_single(
@@ -70,7 +98,7 @@ def infer_da3_single(
     process_res: int = 756,
 ) -> np.ndarray:
     """
-    Run DA3MONO-LARGE (`DepthAnything3Net`) directly on a single RGB uint8 image.
+    Run a DA3 checkpoint (`DepthAnything3Net`) directly on a single RGB uint8 image.
     Returns float32 [0, 1] where 1.0 = NEAR, 0.0 = FAR.
     """
     h, w = rgb.shape[:2]
@@ -98,7 +126,7 @@ def infer_da3_single(
     if raw.shape != (h, w):
         raw = cv2.resize(raw, (w, h), interpolation=cv2.INTER_CUBIC)
 
-    # DA3MONO outputs positive metric-like relative depth (smaller = near, larger = far).
+    # DA3 outputs positive relative depth (smaller = near, larger = far).
     # Using log-disparity (-log(depth)) instead of hyperbolic 1/depth expands compressed far &
     # mid-far mountain ranges evenly across the full dynamic range!
     raw_pos = np.maximum(raw, 1e-3)
@@ -118,7 +146,7 @@ def estimate_depth_da3(
     layout: str = "standard",
     process_res: int = 756,
 ) -> DepthResult:
-    """Scroll-aware Depth Anything 3 Monocular Large estimator."""
+    """Scroll-aware Depth Anything 3 monocular depth estimator."""
     t0 = time.perf_counter()
     h, w = rgb.shape[:2]
     _, top_sky = detect_silk_or_paper_mask(rgb)
@@ -214,7 +242,7 @@ def estimate_depth_da3(
         logger.info("[DA3] %s completed in %.2fs", tag, elapsed)
         return DepthResult(
             method_id="m_da3",
-            label="DA3MONO-Large 全局纵深",
+            label=f"{model_name} 全局纵深",
             depth=pred,
             raw_depth=pred,
             top_sky_mask=top_sky,

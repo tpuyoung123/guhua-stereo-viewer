@@ -1109,16 +1109,22 @@ def absorb_foreground_fringe(labels: np.ndarray, sem: np.ndarray | None, radius:
     if dark is not None and dark.shape != out.shape:
         dark = cv2.resize(dark.astype(np.uint8), (out.shape[1], out.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
     dark_ok = dark if dark is not None else False
-    if dark is not None and depth is not None and depth.shape == out.shape:
+    depth_ok = None
+    if depth is not None and depth.shape == out.shape:
         mid_m = out == (nl - 1)
         if mid_m.any():
-            # Only absorb dark fringes that are genuinely near-depth; low-depth water ink strokes stay with water.
+            # Only absorb candidates that are genuinely near-depth; low-depth cloud/water strokes stay behind.
             mid_med = float(np.median(depth[mid_m]))
             near_med = float(np.median(depth[out == nl]))
             cut = mid_med + 0.20 * max(0.0, near_med - mid_med)
-            dark_ok = dark & (depth >= cut)
+            depth_ok = depth >= cut
             info["depth_cut"] = round(cut, 4)
-    candidate = fg_sem | dark_ok
+    if depth_ok is not None:
+        dark_ok = dark_ok & depth_ok if dark is not None else False
+        fg_ok = fg_sem & depth_ok
+    else:
+        fg_ok = fg_sem
+    candidate = fg_ok | dark_ok
     cur = near.astype(bool)
     moved = 0
     steps = max(1, int(grow_steps))
@@ -1133,6 +1139,52 @@ def absorb_foreground_fringe(labels: np.ndarray, sem: np.ndarray | None, radius:
         moved += int(newly.sum())
     info["moved_px"] = moved
     return out, info
+
+
+CLPD_ARCH_IDS = (5, 8, 9, 11)
+
+
+def apply_clpd_arch_vote(labels: np.ndarray, sem: np.ndarray | None, rgb: np.ndarray | None = None,
+                         close_r: int = 3, fringe_r: int = 4, ink_delta: float = 0.055,
+                         min_area: float = 0.00012):
+    """Keep CLPD building/bridge/boat/person structures coherent in one layer (majority vote) and absorb
+    attached dark ink outlines, preventing thin roofs/railings from being cut into the far layer."""
+    out = labels.astype(np.int32).copy()
+    h, w = out.shape
+    N = h * w
+    if sem is None:
+        return out, {"comps": 0, "changed_px": 0}
+    raw = np.isin(sem, CLPD_ARCH_IDS)
+    if not raw.any():
+        return out, {"comps": 0, "changed_px": 0}
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(close_r) + 1, 2 * int(close_r) + 1))
+    closed = cv2.morphologyEx(raw.astype(np.uint8), cv2.MORPH_CLOSE, k) > 0
+    ncc, cc, stats, _ = cv2.connectedComponentsWithStats(closed.astype(np.uint8), connectivity=8)
+    dark = _fringe_ink_dark_mask(rgb, fringe_r=max(fringe_r, 3), ink_delta=ink_delta) if rgb is not None else None
+    min_px = max(12, int(round(float(min_area) * N)))
+    changed = 0
+    comps = 0
+    for cid in range(1, ncc):
+        area = int(stats[cid, cv2.CC_STAT_AREA])
+        if area < min_px:
+            continue
+        x0, y0 = int(stats[cid, cv2.CC_STAT_LEFT]), int(stats[cid, cv2.CC_STAT_TOP])
+        bw, bh = int(stats[cid, cv2.CC_STAT_WIDTH]), int(stats[cid, cv2.CC_STAT_HEIGHT])
+        comp = cc[y0:y0 + bh, x0:x0 + bw] == cid
+        seed = comp & raw[y0:y0 + bh, x0:x0 + bw]
+        if not seed.any():
+            continue
+        region = comp.copy()
+        if dark is not None and fringe_r > 0:
+            dist = cv2.distanceTransform((~seed).astype(np.uint8), cv2.DIST_L2, 5)
+            region |= (dist <= float(fringe_r)) & dark[y0:y0 + bh, x0:x0 + bw]
+        sub = out[y0:y0 + bh, x0:x0 + bw]
+        vals, cnt = np.unique(sub[seed], return_counts=True)
+        target = int(vals[np.argmax(cnt)])
+        changed += int((sub[region] != target).sum())
+        sub[region] = target
+        comps += 1
+    return out.astype(np.int32), {"comps": int(comps), "changed_px": int(changed)}
 
 
 def refine_labels_edge_aware(labels_w: np.ndarray, orig_rgb: np.ndarray, eps: float = 0.008, sigma: float = 0.8,
@@ -1505,6 +1557,9 @@ def build_layering_labels(orig_rgb: np.ndarray, depth: np.ndarray, depth_raw: np
             labels_w, sem_w, radius=FOREGROUND_FRINGE_R, near_label=K - 1,
             rgb=bgr_s, ink_delta=0.055, fringe_r=6, grow_steps=4, depth=d_s,
         )
+    arch_info = None
+    if sem_w is not None:
+        labels_w, arch_info = apply_clpd_arch_vote(labels_w, sem_w, rgb=bgr_s, close_r=3, fringe_r=4)
     labels_w, small_block_info = absorb_small_components(labels_w, min_area=MIN_BLOCK_AREA, depth=d_s)
     labels_w = np.clip(labels_w, 0, K - 1).astype(np.int32)
     K_eff = int(max(labels_w.max() + 1, 1))
@@ -1544,6 +1599,13 @@ def build_layering_labels(orig_rgb: np.ndarray, depth: np.ndarray, depth_raw: np
         )
         if fringe_info is not None:
             fringe_info["moved_px_full"] = int(fringe_full["moved_px"])
+        full_cr = max(4, int(round(3 * max(H, W) / float(max(wg, hg)))))
+        labels_ref, arch_full = apply_clpd_arch_vote(
+            labels_ref, sem_full, rgb=orig_rgb, close_r=full_cr, fringe_r=6,
+        )
+        if arch_info is not None:
+            arch_info["comps_full"] = int(arch_full.get("comps", 0))
+            arch_info["changed_px_full"] = int(arch_full.get("changed_px", 0))
     fracs = [round(float((labels_ref == k).mean()), 4) for k in range(K)]
     meta = {
         "method": "graphcut-unit-constrained",
@@ -1565,6 +1627,7 @@ def build_layering_labels(orig_rgb: np.ndarray, depth: np.ndarray, depth_raw: np
         "small_block_cleanup": small_block_info,
         "water_layer_guard": water_guard_info,
         "foreground_fringe": fringe_info,
+        "clpd_arch_vote": arch_info,
         "enclosed_hole_fill": hole_info,
         "layer_centers": [round(c, 4) for c in centers],
     }

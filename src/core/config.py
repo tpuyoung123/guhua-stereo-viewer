@@ -64,3 +64,16 @@ class PipelineConfig:
     )
     fp16: bool = True
     models_dir: Path = MODELS_DIR
+    da3_model: str = field(default_factory=lambda: os.environ.get("DA3_MODEL", "da3-small"))
+    marigold_steps: int = field(default_factory=lambda: int(os.environ.get("MARIGOLD_STEPS", "3")))
+    marigold_ensemble: int = field(default_factory=lambda: int(os.environ.get("MARIGOLD_ENSEMBLE", "2")))
+    marigold_resolution: int = field(default_factory=lambda: int(os.environ.get("MARIGOLD_RESOLUTION", "768")))
+    marigold_attention_slicing: bool = field(
+        default_factory=lambda: os.environ.get("MARIGOLD_ATTENTION_SLICING", "0") == "1"
+    )
+    marigold_channels_last: bool = field(
+        default_factory=lambda: os.environ.get("MARIGOLD_CHANNELS_LAST", "1") == "1"
+    )
+    marigold_batch_decode: bool = field(
+        default_factory=lambda: os.environ.get("MARIGOLD_BATCH_DECODE", "1") == "1"
+    )

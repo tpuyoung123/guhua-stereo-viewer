@@ -28,6 +28,7 @@ def main() -> int:
     ap.add_argument("--cache-dir", default=None)
     ap.add_argument("--no-cache", action="store_true")
     ap.add_argument("--no-sd", action="store_true", help="Use LaMa fallback instead of SDXL hidden-band inpainting")
+    ap.add_argument("--da3-model", default=None, help="DA3 weights folder under models-dir (default: DA3_MODEL env or da3-small)")
     args = ap.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -42,7 +43,10 @@ def main() -> int:
 
         runner_mod.GenerativeBandInpainter = _NoSDBandInpainter
 
-    cfg = PipelineConfig(models_dir=Path(args.models_dir).expanduser().resolve())
+    cfg_kwargs = {"models_dir": Path(args.models_dir).expanduser().resolve()}
+    if args.da3_model:
+        cfg_kwargs["da3_model"] = args.da3_model
+    cfg = PipelineConfig(**cfg_kwargs)
     t0 = time.perf_counter()
     m = runner_mod.run_scene_pipeline(
         image_path=Path(args.image).expanduser().resolve(),

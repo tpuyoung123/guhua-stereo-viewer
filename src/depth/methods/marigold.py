@@ -73,10 +73,17 @@ def _load_marigold_pipe(config: PipelineConfig):
     )
     pipe.to(config.device)
     if config.device == "cuda":
-        try:
-            pipe.enable_attention_slicing()
-        except Exception:
-            pass
+        if getattr(config, "marigold_attention_slicing", False):
+            try:
+                pipe.enable_attention_slicing()
+            except Exception:
+                pass
+        if getattr(config, "marigold_channels_last", True):
+            try:
+                pipe.unet.to(memory_format=torch.channels_last)
+                pipe.vae.to(memory_format=torch.channels_last)
+            except Exception:
+                pass
     return pipe, "Marigold-Depth-v1.1"
 
 
@@ -87,6 +94,7 @@ def _predict_tile_marigold(
     ensemble_size: int = 3,
     processing_res: int = 768,
     seed: int = 42,
+    batch_size: Optional[int] = None,
 ) -> np.ndarray:
     """
     Run Marigold Depth v1.1 on a single RGB uint8 tile.
@@ -96,12 +104,14 @@ def _predict_tile_marigold(
     h, w = rgb_tile.shape[:2]
     pil_img = Image.fromarray(rgb_tile)
     gen = torch.Generator(device=pipe.device).manual_seed(seed)
+    bs = max(1, min(int(batch_size or ensemble_size), max(1, int(ensemble_size))))
     with torch.inference_mode():
         out = pipe(
             pil_img,
             num_inference_steps=num_steps,
             ensemble_size=ensemble_size,
             processing_resolution=processing_res,
+            batch_size=bs,
             generator=gen,
         )
     pred = np.asarray(out.prediction, dtype=np.float32).squeeze()

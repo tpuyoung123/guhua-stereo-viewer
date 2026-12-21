@@ -27,6 +27,7 @@ import torch
 
 from ..core.config import PipelineConfig, SCENES_DIR
 from ..depth.methods.semantic import ID_BRIDGE, ID_BUILDING, ID_GRASS, ID_MOUNTAIN, ID_RIVER, ID_ROCK, render_clpd_semantic_map
+from ..depth.methods.da3 import DA3_LABELS
 from ..depth.methods.common import (
     compute_normal_map,
     detect_water_mask,
@@ -433,6 +434,12 @@ def run_scene_pipeline(
     timings["total_s"] = round(time.perf_counter() - t_total_start, 2)
     peak_vram_mb = round(torch.cuda.max_memory_allocated() / (1024**2), 1) if torch.cuda.is_available() else 0.0
 
+    da3_model_name = dres["meta"].get("da3", {}).get("model")
+    if not da3_model_name:
+        da3_key = Path(str(getattr(cfg, "da3_model", "da3-small"))).name
+        da3_model_name = DA3_LABELS.get(da3_key, da3_key)
+    if da3_model_name == "missing":
+        da3_model_name = "Marigold-fallback"
     manifest = {
         "version": 8,
         "paradigm": "true-depth-ldi",
@@ -452,7 +459,7 @@ def run_scene_pipeline(
         "depthMethods": {
             "m1_vit": {
                 "label": "v8 复合真深度 (Marigold v1.1 + 掩码DA3 + CLPD + 边缘吸附)",
-                "model": "Marigold-v1.1 + Masked-DA3MONO-L + CLPD-B5 + CUDA-Bilateral",
+                "model": f"Marigold-v1.1 + Masked-{da3_model_name} + CLPD-B5 + CUDA-Bilateral",
                 "elapsed_s": timings.get("stage1_total_s", 0.0),
             },
         },
@@ -473,7 +480,7 @@ def run_scene_pipeline(
         },
         "zones": zones_manifest,
         "models": {
-            "depth": f"v8 真深度LDI ({k_layers}层 · Marigold-v1.1 + 掩码DA3 + CLPD-B5)",
+            "depth": f"v8 真深度LDI ({k_layers}层 · Marigold-v1.1 + 掩码{da3_model_name} + CLPD-B5)",
             "inpaint": gen_backend_used,
             "superres": uhd_backend_used,
             "device": cfg.device,

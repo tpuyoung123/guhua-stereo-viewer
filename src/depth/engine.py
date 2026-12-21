@@ -9,7 +9,7 @@ Builds a piecewise-smooth, 1px silhouette-snapped depth map D(x, y) in [0, 1]
      - Wide scrolls use scatter-perspective zero-mean bounded overlap alignment (zero drift).
      - Tall scrolls use global Marigold + vertically tiled affine-aligned detail.
   2. CLPD SegFormer-B5 14-Class Painting Semantics + Outer Mounting-Frame Detection.
-  3. Sky/Water-Masked Multi-Scale DA3MONO-Large Terrain Detail:
+  3. Sky/Water-Masked Multi-Scale DA3 (default DA3-Small, configurable) Terrain Detail:
      - Fits DA3 affine alignment STRICTLY on solid terrain (mountain/rock/tree/arch/grass)
        with positive correlation verification — completely immune to aged-silk sky inversion
        and open-lake wall hallucinations.
@@ -204,9 +204,9 @@ def estimate_clean_marigold(
     rgb: np.ndarray,
     cfg: PipelineConfig,
     layout: str,
-    num_steps: int = 4,
-    ensemble_size: int = 4,
-    processing_res: int = 768,
+    num_steps: Optional[int] = None,
+    ensemble_size: Optional[int] = None,
+    processing_res: Optional[int] = None,
 ) -> Tuple[np.ndarray, float]:
     """
     Run Marigold Depth v1.1 cleanly WITHOUT anchoring to DA3's corrupted sky/water wall.
@@ -214,6 +214,10 @@ def estimate_clean_marigold(
     """
     t0 = time.perf_counter()
     h, w = rgb.shape[:2]
+    num_steps = int(getattr(cfg, "marigold_steps", 4) if num_steps is None else num_steps)
+    ensemble_size = int(getattr(cfg, "marigold_ensemble", 4) if ensemble_size is None else ensemble_size)
+    processing_res = int(getattr(cfg, "marigold_resolution", 768) if processing_res is None else processing_res)
+    batch_size = ensemble_size if getattr(cfg, "marigold_batch_decode", True) else 1
     pipe, _ = _load_marigold_pipe(cfg)
     if pipe is None:
         fallback = np.repeat(np.linspace(0.05, 0.95, h, dtype=np.float32)[:, None], w, axis=1)
@@ -223,7 +227,8 @@ def estimate_clean_marigold(
         aspect = w / float(h)
         if 0.62 <= aspect <= 1.85:
             pred = _predict_tile_marigold(
-                pipe, rgb, num_steps=num_steps, ensemble_size=ensemble_size, processing_res=processing_res, seed=42
+                pipe, rgb, num_steps=num_steps, ensemble_size=ensemble_size,
+                processing_res=processing_res, seed=42, batch_size=batch_size,
             )
         elif aspect > 1.85:
             # Scatter-perspective zero-mean bounded overlap alignment (ZERO left->right drift!)
@@ -241,6 +246,7 @@ def estimate_clean_marigold(
                     ensemble_size=ensemble_size,
                     processing_res=processing_res,
                     seed=42 + idx * 11,
+                    batch_size=batch_size,
                 )
                 for idx, x0 in enumerate(starts)
             ]
@@ -298,7 +304,8 @@ def estimate_clean_marigold(
         else:
             # Tall hanging scroll: full-painting Marigold anchor + overlapping vertical tiles
             ref_g = _predict_tile_marigold(
-                pipe, rgb, num_steps=num_steps, ensemble_size=ensemble_size, processing_res=processing_res, seed=42
+                pipe, rgb, num_steps=num_steps, ensemble_size=ensemble_size,
+                processing_res=processing_res, seed=42, batch_size=batch_size,
             )
             win_h = min(h, int(round(w * 1.18)))
             stride = max(64, int(round(win_h * 0.50)))
@@ -310,13 +317,15 @@ def estimate_clean_marigold(
             w_acc = np.zeros((h, w), dtype=np.float32)
             for idx, y0 in enumerate(starts):
                 y1 = y0 + win_h
+                tile_ens = max(1, ensemble_size - 1) if ensemble_size >= 2 else 1
                 td = _predict_tile_marigold(
                     pipe,
                     rgb[y0:y1, :],
                     num_steps=num_steps,
-                    ensemble_size=max(3, ensemble_size - 1),
+                    ensemble_size=tile_ens,
                     processing_res=processing_res,
                     seed=60 + idx * 11,
+                    batch_size=tile_ens if getattr(cfg, "marigold_batch_decode", True) else 1,
                 )
                 ref_s = ref_g[y0:y1, :]
                 a, b, ok = _robust_positive_affine(td, ref_s, np.ones_like(td, dtype=bool), min_corr=0.20)
@@ -342,11 +351,11 @@ def estimate_clean_marigold(
 
 
 # ---------------------------------------------------------------------------
-# Stage 1C: Sky/Water-Masked Multi-Scale DA3MONO-Large Terrain Detail
+# Stage 1C: Sky/Water-Masked Multi-Scale DA3 Terrain Detail
 # ---------------------------------------------------------------------------
 
 def _da3_raw_logdisp(rgb: np.ndarray, model, process_res: int = 756) -> np.ndarray:
-    """Raw -log(depth) from DA3MONO-Large (higher = closer, unnormalized)."""
+    """Raw -log(depth) from DA3 (higher = closer, unnormalized)."""
     h, w = rgb.shape[:2]
     scale = process_res / float(max(h, w))
     th = max(14, int(round(h * scale / 14.0)) * 14)
@@ -429,7 +438,7 @@ def estimate_masked_da3_multiscale(
     layout: str,
 ) -> Tuple[np.ndarray, np.ndarray, Dict]:
     """
-    Runs DA3MONO-Large at BOTH macro (work_rgb) and native-res detail (ref_rgb) scales,
+    Runs DA3 (default DA3-Small, configurable) at BOTH macro (work_rgb) and native-res detail (ref_rgb) scales,
     aligning EVERY tile strictly on solid non-sky, non-water terrain pixels with positive
     correlation checks!
     Returns:
@@ -440,9 +449,11 @@ def estimate_masked_da3_multiscale(
     t0 = time.perf_counter()
     wh, ww = work_rgb.shape[:2]
     rh, rw = ref_rgb.shape[:2]
-    model, _ = load_da3_model(cfg)
+    model, da3_model_name = load_da3_model(cfg)
     if model is None:
-        return d_mari_work.copy(), np.zeros((rh, rw), np.float32), {"elapsed_s": 0.0, "macro_tiles": 0, "fine_tiles": 0}
+        return d_mari_work.copy(), np.zeros((rh, rw), np.float32), {
+            "elapsed_s": 0.0, "macro_tiles": 0, "fine_tiles": 0, "model": "missing",
+        }
 
     try:
         # ---- Pass 1: Macro Terrain DA3 (aligned to Marigold ONLY on solid_terrain!) ----
@@ -565,6 +576,7 @@ def estimate_masked_da3_multiscale(
 
         return d_macro, d_hf_ref, {
             "elapsed_s": round(time.perf_counter() - t0, 2),
+            "model": da3_model_name,
             "macro_tiles": f"{macro_ok}/{macro_tot}",
             "fine_tiles": f"{fine_ok}/{fine_tot}",
         }
@@ -1171,7 +1183,7 @@ def stabilize_foliage_depth(
     dist_env = cv2.distanceTransform((~envelope).astype(np.uint8), cv2.DIST_L2, 5)
     fringe = ((dist_env <= float(fringe_r)) & dark) if (dark is not None and fringe_r > 0) else np.zeros_like(raw)
     # Assign every pixel to its nearest CLPD tree component so separate trees never share a depth target.
-    _, cc, _, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
+    _, cc, _, _ = cv2.connectedComponentsWithStats(closed.astype(np.uint8), connectivity=8)
     _, lbl = cv2.distanceTransformWithLabels((~closed).astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
     ys, xs = np.nonzero(closed)
     comp_of_closed = cc[ys, xs]
@@ -1251,6 +1263,12 @@ def stabilize_foreground_depth(
     out = depth_ref.astype(np.float32).copy()
     if int(mask.sum()) < 256:
         return out, {"mask_px": int(mask.sum()), "sigma": float(sigma)}
+    near_med = float(np.median(out[mask]))
+    low_outlier = mask & (out < near_med - 0.22)
+    if low_outlier.any():
+        # Enclosed background pockets merged into the near layer must inherit foreground depth,
+        # otherwise their far depth creates mesh tears / parallax spikes in the frontend.
+        out[low_outlier] = near_med
     m = mask.astype(np.float32)
     num = cv2.GaussianBlur(out * m, (0, 0), float(sigma))
     den = cv2.GaussianBlur(m, (0, 0), float(sigma))
@@ -1259,6 +1277,7 @@ def stabilize_foreground_depth(
     return np.clip(out, 0.0, 1.0).astype(np.float32), {
         "mask_px": int(mask.sum()),
         "sigma": float(sigma),
+        "outlier_px": int(low_outlier.sum()),
     }
 
 
@@ -1327,7 +1346,7 @@ def run_depth_engine(
         sky_hard_pre = sky_hard_pre | top_cloud_pre
     solid_terrain = np.isin(sem, SOLID_TERRAIN_IDS) & (~border_mask) & (~sky_hard_pre)
 
-    # 4. Sky/Water-Masked Multi-Scale DA3MONO-Large
+    # 4. Sky/Water-Masked Multi-Scale DA3 (default DA3-Small)
     da3_m_p = cdir / "v8_da3_macro.npy" if cdir else None
     da3_h_p = cdir / "v8_da3_hf_ref.npy" if cdir else None
     if reuse_cached_models and da3_m_p and da3_h_p and da3_m_p.exists() and da3_h_p.exists():
