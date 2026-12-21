@@ -1,1 +1,1 @@
-"""Layer label generation, LDI decomposition and mask utilities."""
+"""Layer label generation and LDI decomposition."""

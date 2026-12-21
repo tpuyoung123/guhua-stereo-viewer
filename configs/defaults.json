@@ -68,7 +68,7 @@
   "depth_fusion": {
     "mode": "D",
     "ink_weight": 0.1,
-    "ink_prior": "ink_prior_v2(r_tex=16, framing=gaoyuan) + void_prior(r_flat=24) + apply_void(strength=0.85)",
+    "ink_prior": "ink_prior(r_tex=16, framing=gaoyuan) + void_prior(r_flat=24) + apply_void(strength=0.85)",
     "dav2_model": "Depth-Anything-V2-Small-hf",
     "dav2_size": 1036,
     "env": {

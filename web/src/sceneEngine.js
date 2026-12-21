@@ -8,7 +8,7 @@ import {
 import { CINEMATIC_PRESETS } from "./cinematics.js";
 
 /**
- * Partitioned Ultra-HD Scroll 3D Engine (v2):
+ * Partitioned Ultra-HD Scroll 3D Engine:
  *  - Viewport-driven Zone Streaming (loads only visible zones + prefetches 1 neighbor,
  *    dynamically streams Ultra-HD detail textures on focus/zoom, evicts far off-screen zones)
  *  - Artifact-free layer-by-layer depth-cleared rendering (zero Z-fighting, zero dark fringe halos)

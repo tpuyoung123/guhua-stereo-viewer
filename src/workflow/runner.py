@@ -1,7 +1,7 @@
 """
 Scene pipeline runner (`src/workflow/runner.py`)
 =====================================================
-End-to-end offline preprocessing for Guofeng Scroll 3D v8 (True-Depth Occlusion-Aware LDI):
+End-to-end offline preprocessing for Guofeng Scroll 3D (True-Depth Occlusion-Aware LDI):
   Stage 1: Painting-Grade Composite Depth Engine
            (Uncorrupted Marigold v1.1 + CLPD SegFormer-B5 + Sky/Water-Masked Multi-Scale
             DA3MONO-Large + Painting Structural/Atmospheric Priors + CUDA Joint Bilateral Snap)
@@ -9,7 +9,7 @@ End-to-end offline preprocessing for Guofeng Scroll 3D v8 (True-Depth Occlusion-
            (Type-1 Continuous Seam-Free Overlap vs Type-2 True-Occlusion Hidden Bands)
   Stage 3: Pure-Context LaMa + Native-Res Tiled SDXL-Inpainting 1.0 + Laplacian Pyramid Blend
            (strictly on Type-2 hidden occlusion bands; Type-1 continuous regions remain 100% original!)
-  Stage 4: Streamed UHD Detail Assets + Manifest (version: 8)
+  Stage 4: Streamed UHD Detail Assets + Manifest (schema version: 8)
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ def run_scene_pipeline(
         torch.cuda.reset_peak_memory_stats()
 
     def notify(stage: str, pct: float, msg: str) -> None:
-        logger.info("[v8 %3.0f%%] %s: %s", pct * 100, stage, msg)
+        logger.info("[pipeline %3.0f%%] %s: %s", pct * 100, stage, msg)
         if progress_cb:
             progress_cb(stage, pct, msg)
 
@@ -85,7 +85,7 @@ def run_scene_pipeline(
     full_rgb = np.array(pil_full)
 
     # ---- Stage 1: Painting-Grade Composite Depth Engine ----
-    notify("depth_v8", 0.08, "阶段1 · v8 复合深度引擎（Marigold v1.1 + CLPD + 掩码多尺度 DA3 + 边缘吸附）")
+    notify("depth", 0.08, "阶段1 · 复合深度引擎（Marigold v1.1 + CLPD + 掩码多尺度 DA3 + 边缘吸附）")
     dres = run_depth_engine(
         full_rgb,
         cfg,
@@ -445,7 +445,7 @@ def run_scene_pipeline(
         "paradigm": "true-depth-ldi",
         "id": scene_id,
         "title": title or scene_id,
-        "subtitle": subtitle or f"{full_w}×{full_h} | v8 真深度 LDI（{len(zones_manifest)} 分区）",
+        "subtitle": subtitle or f"{full_w}×{full_h} | 真深度 LDI（{len(zones_manifest)} 分区）",
         "style": style,
         "layout": layout,
         "width": full_w,
@@ -458,7 +458,7 @@ def run_scene_pipeline(
         "depthMeta": dres["meta"],
         "depthMethods": {
             "m1_vit": {
-                "label": "v8 复合真深度 (Marigold v1.1 + 掩码DA3 + CLPD + 边缘吸附)",
+                "label": "复合真深度 (Marigold v1.1 + 掩码DA3 + CLPD + 边缘吸附)",
                 "model": f"Marigold-v1.1 + Masked-{da3_model_name} + CLPD-B5 + CUDA-Bilateral",
                 "elapsed_s": timings.get("stage1_total_s", 0.0),
             },
@@ -480,7 +480,7 @@ def run_scene_pipeline(
         },
         "zones": zones_manifest,
         "models": {
-            "depth": f"v8 真深度LDI ({k_layers}层 · Marigold-v1.1 + 掩码{da3_model_name} + CLPD-B5)",
+            "depth": f"真深度LDI ({k_layers}层 · Marigold-v1.1 + 掩码{da3_model_name} + CLPD-B5)",
             "inpaint": gen_backend_used,
             "detail": detail_backend_used,
             "device": cfg.device,
@@ -500,5 +500,5 @@ def run_scene_pipeline(
         write_index(out_dir.parent)
     except Exception as exc:
         logger.warning("[web] 场景索引更新失败：%s", exc)
-    notify("done", 1.0, f"v8 预处理完成（总耗时 {timings['total_s']:.1f}s，峰值显存 {peak_vram_mb:.0f} MB）")
+    notify("done", 1.0, f"预处理完成（总耗时 {timings['total_s']:.1f}s，峰值显存 {peak_vram_mb:.0f} MB）")
     return manifest

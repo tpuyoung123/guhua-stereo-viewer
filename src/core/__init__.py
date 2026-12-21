@@ -1,1 +1,1 @@
-"""Shared configuration, utilities and frame helpers."""
+"""Shared configuration and frame helpers."""

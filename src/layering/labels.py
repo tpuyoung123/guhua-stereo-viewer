@@ -166,7 +166,6 @@ TREE_DTOL = 0.08           # max median-depth difference between bridged units
 TREE_COLOR_TOL = 55.0      # max Lab mean color distance between bridged units
 TREE_MAX_UNIT_FRAC = 0.10  # only bridge units smaller than this canvas fraction (leaf clusters / branches)
 TREE_BG_DEPTH = 0.35       # gap pixels between two units must be mostly background-depth (< this)
-TREE_BG_FRAC = 0.5         # required fraction of gap-region pixels with depth < TREE_BG_DEPTH
 CLPD_TREE_VOTE = True      # whole-tree layer vote with CLPD ID_TREES=3 when sem_map is provided
 CLPD_TREE_CLOSE_R = 4      # morphological closing radius at graph-cut work resolution
 CLPD_TREE_MIN_AREA = 0.0005
@@ -1025,7 +1024,7 @@ def apply_lowtex_semantic_constraint(labels: np.ndarray, sem: np.ndarray | None,
         sm = np.isin(sem, (4, 10)) & low
         closed = cv2.morphologyEx(sm.astype(np.uint8), cv2.MORPH_CLOSE, strel)
         n, cc, st, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
-        in_h, in_w = h, w
+        in_h = h
         for cid in range(1, n):
             core = (cc == cid) & sm
             area = int(core.sum())
@@ -1352,20 +1351,6 @@ def render_color_blocks(orig_rgb: np.ndarray, labels: np.ndarray) -> np.ndarray:
     return _np.clip(f, 0, 255).astype(_np.uint8)
 
 
-def _allocate_sublayers(group_units, group_cov, K):
-    alloc = [1, 1, 1]
-    rem = max(0, K - 3)
-    while rem > 0:
-        cands = [g for g in (1, 2, 0) if len(group_units[g]) > alloc[g]]
-        if not cands:
-            break
-        preferred = [g for g in cands if g in (1, 2)]
-        if preferred:
-            cands = preferred
-        g = max(cands, key=lambda gg: group_cov[gg] / max(alloc[gg], 1))
-        alloc[g] += 1
-        rem -= 1
-    return alloc
 
 
 def build_layering_labels(orig_rgb: np.ndarray, depth: np.ndarray, depth_raw: np.ndarray | None = None,
@@ -1562,7 +1547,6 @@ def build_layering_labels(orig_rgb: np.ndarray, depth: np.ndarray, depth_raw: np
         labels_w, arch_info = apply_clpd_arch_vote(labels_w, sem_w, rgb=bgr_s, close_r=3, fringe_r=4)
     labels_w, small_block_info = absorb_small_components(labels_w, min_area=MIN_BLOCK_AREA, depth=d_s)
     labels_w = np.clip(labels_w, 0, K - 1).astype(np.int32)
-    K_eff = int(max(labels_w.max() + 1, 1))
     # thresholds: midpoints between layer median depths (metadata only)
     centers = []
     for k in range(K):

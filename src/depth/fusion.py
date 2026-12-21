@@ -10,7 +10,6 @@ Controlled by environment variables:
 """
 from __future__ import annotations
 
-import gc
 import logging
 import os
 import time
@@ -20,6 +19,8 @@ import cv2
 import numpy as np
 import torch
 
+from .methods.common import _box_filter, normalize_robust
+
 logger = logging.getLogger(__name__)
 
 INK_WEIGHT = 0.10
@@ -28,28 +29,19 @@ W_LUM, W_SAT, W_TEX, W_VERT = 0.40, 0.10, 0.30, 0.20
 FRAMING_GAMMA = {"gaoyuan": 1.0, "shenyuan": 1.3, "pingyuan": 1.8}
 
 
-def percentile_norm(x: np.ndarray, lo: float = 1.0, hi: float = 99.0) -> np.ndarray:
-    a, b = np.percentile(x, [lo, hi])
-    return np.clip((x - a) / max(b - a, 1e-6), 0.0, 1.0).astype(np.float32)
-
-
-def _box_filter(x: np.ndarray, r: int) -> np.ndarray:
-    return cv2.boxFilter(x.astype(np.float32), -1, (2 * int(r) + 1, 2 * int(r) + 1), borderType=cv2.BORDER_REFLECT)
-
-
 def _smoothstep(lo: float, hi: float, x: np.ndarray) -> np.ndarray:
     t = np.clip((x - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
     return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
 
 
-def ink_prior_v2(bgr: np.ndarray, r_tex: int = 16, framing: str = "gaoyuan"):
+def ink_prior(bgr: np.ndarray, r_tex: int = 16, framing: str = "gaoyuan"):
     if framing not in FRAMING_GAMMA:
         raise ValueError(f"unknown framing: {framing}")
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
     h, w = gray.shape
-    lum = percentile_norm(1.0 - gray)
+    lum = normalize_robust(1.0 - gray)
     sat_raw = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)[..., 1].astype(np.float32) / 255.0
-    sat = percentile_norm(sat_raw)
+    sat = normalize_robust(sat_raw)
     spread = float(np.percentile(sat_raw, 95) - np.percentile(sat_raw, 20))
     sat_gate = float(np.clip((spread - 0.08) / 0.15, 0.0, 1.0))
     g1 = cv2.GaussianBlur(gray, (0, 0), 1.0)
@@ -58,13 +50,13 @@ def ink_prior_v2(bgr: np.ndarray, r_tex: int = 16, framing: str = "gaoyuan"):
     gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
     grad = _box_filter(np.sqrt(gx * gx + gy * gy), r_tex)
-    tex = 0.5 * percentile_norm(dog) + 0.5 * percentile_norm(grad)
+    tex = 0.5 * normalize_robust(dog) + 0.5 * normalize_robust(grad)
     ramp = np.linspace(0.0, 1.0, h, dtype=np.float32) ** FRAMING_GAMMA[framing]
     vert = np.tile(ramp[:, None], (1, w))
     ws = W_SAT * sat_gate
     total = W_LUM + ws + W_TEX + W_VERT
     prior = (W_LUM * lum + ws * sat + W_TEX * tex + W_VERT * vert) / total
-    return percentile_norm(prior, 0.5, 99.5), {"sat_gate": sat_gate}
+    return normalize_robust(prior, 0.5, 99.5), {"sat_gate": sat_gate}
 
 
 def void_prior(bgr: np.ndarray, r_flat: int = 24):
@@ -72,9 +64,9 @@ def void_prior(bgr: np.ndarray, r_flat: int = 24):
     gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
     dog = np.abs(cv2.GaussianBlur(gray, (0, 0), 1.0) - cv2.GaussianBlur(gray, (0, 0), 2.5))
-    energy = percentile_norm(_box_filter(np.sqrt(gx * gx + gy * gy) + 2.0 * dog, r_flat), 1, 95)
+    energy = normalize_robust(_box_filter(np.sqrt(gx * gx + gy * gy) + 2.0 * dog, r_flat), 1, 95)
     flat = 1.0 - _smoothstep(0.10, 0.40, energy)
-    light = percentile_norm(gray, 1, 99)
+    light = normalize_robust(gray, 1, 99)
     gy_e = _box_filter(np.abs(gy), r_flat)
     gx_e = _box_filter(np.abs(gx), r_flat)
     orient = (gy_e - gx_e) / (gy_e + gx_e + 1e-6)
@@ -91,7 +83,7 @@ def apply_void(prior: np.ndarray, void: np.ndarray, water: np.ndarray, strength:
     p = p * (1.0 - strength * void) + VOID_LEVEL * strength * void
     w = 0.6 * water
     p = p * (1.0 - w) + WATER_LEVEL * w
-    return percentile_norm(p, 0.5, 99.5)
+    return normalize_robust(p, 0.5, 99.5)
 
 
 def _resolve_dav2_dir(cfg, model_name: str) -> Path | None:
@@ -147,7 +139,7 @@ def compute_dav2_raw(ref_rgb: np.ndarray, cfg, model_name: str | None = None, si
             out.predicted_depth.unsqueeze(1), size=(h, w), mode="bicubic", align_corners=False
         )
     disp = pred[0, 0].float().cpu().numpy()
-    raw = percentile_norm(disp)
+    raw = normalize_robust(disp)
     return raw.astype(np.float32), {"dav2_model": name, "dav2_found": True, "dav2_dir": str(mdir),
                                     "dav2_size": sz, "dav2_s": round(time.perf_counter() - t0, 3)}
 
@@ -166,12 +158,12 @@ def prepare_layering_depth(work_rgb: np.ndarray, depth_work: np.ndarray, ref_rgb
     else:
         try:
             bgr_w = cv2.cvtColor(work_rgb, cv2.COLOR_RGB2BGR)
-            pr, _ = ink_prior_v2(bgr_w, r_tex=16, framing="gaoyuan")
+            pr, _ = ink_prior(bgr_w, r_tex=16, framing="gaoyuan")
             void, water, _ = void_prior(bgr_w, r_flat=24)
             prior = apply_void(pr, void, water, strength=0.85)
-            dref_q = percentile_norm(depth_work.astype(np.float32), 0.5, 99.5)
+            dref_q = normalize_robust(depth_work.astype(np.float32), 0.5, 99.5)
             w_ink = float(os.environ.get("DEPTH_PRIOR_WEIGHT", str(INK_WEIGHT)))
-            dc_work = percentile_norm((1.0 - w_ink) * dref_q + w_ink * prior, 0.5, 99.5).astype(np.float32)
+            dc_work = normalize_robust((1.0 - w_ink) * dref_q + w_ink * prior, 0.5, 99.5).astype(np.float32)
             depth_out = cv2.resize(dc_work, (depth_ref.shape[1], depth_ref.shape[0]), interpolation=cv2.INTER_LINEAR)
             meta.update({"ink_weight": w_ink, "ink_applied": True, "ink_prior_px": int(prior.size)})
         except Exception as exc:

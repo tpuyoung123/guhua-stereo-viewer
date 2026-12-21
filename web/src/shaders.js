@@ -1,12 +1,12 @@
 /**
- * Custom GLSL shaders for Guofeng Scroll 3D v8 (True-Depth Occlusion-Aware LDI + True sRGB Color):
+ * Custom GLSL shaders for Guofeng Scroll 3D (True-Depth Occlusion-Aware LDI + True sRGB Color):
  *  - Accurate Linear <-> sRGB Pipeline (`#include <colorspace_fragment>`):
  *      Eliminates the Three.js r152+ ShaderMaterial gamma-2.2 crush so paintings match museum scans 1:1!
  *  - 4 Real-Time 3D Rendering Paradigms at 120-165 FPS:
- *      renderStyle = 3 (v8 True-Depth LDI — Default):
+ *      renderStyle = 3 (True-Depth LDI — Default):
  *          Exact continuous true depth on every sheet (zero staircase cuts on continuous lakes/slopes!),
  *          razor-sharp 1px tearing ONLY at real occlusion silhouettes + SDXL hidden-band completion.
- *      renderStyle = 2 (v7 Hybrid 2.5D Discrete Slots — Historical Comparison):
+ *      renderStyle = 2 (Layered 2.5D — Historical Comparison):
  *          Discrete depth slots + inter-layer air gap + per-layer micro-relief.
  *      renderStyle = 1 (Apple Spatial Cutout Cards):
  *          Pure flat parallax cutout cards.
@@ -20,7 +20,7 @@ uniform sampler2D uDepthTex;
 uniform sampler2D uComposedDepthTex;
 uniform sampler2D uDepthM1Tex;
 uniform sampler2D uDepthGlobalTex;
-uniform int uDepthSource;      // 0=Main v8/v7 Depth, 1=Raw Marigold/ViT, 2=Global Coarse
+uniform int uDepthSource;      // 0=Main Depth, 1=Raw Marigold/ViT, 2=Global Coarse
 uniform float uUseComposed3D;
 
 uniform int uRenderStyle;      // 0=SingleContinuous, 1=AppleCutout, 2=Hybrid25D, 3=TrueDepthLDI
@@ -63,7 +63,7 @@ void main() {
     // Classic single continuous relief surface (Control Group)
     reliefZ = (d - 0.5) * uDepthScale * uReliefProgress;
   } else if (uRenderStyle == 3) {
-    // v8 True-Depth Occlusion-Aware LDI:
+    // True-Depth Occlusion-Aware LDI:
     //   - Continuous surfaces share identical 3D depth z = (d - 0.5) * uDepthScale across adjacent sheets
     //     -> ZERO staircase cuts on lakes, river basins, and gradual misty slopes!
     //   - Real occlusion edges tear cleanly with outward-extrapolated foreground depth -> ZERO rubber stretch!

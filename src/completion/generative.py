@@ -1,27 +1,14 @@
 """
-v7 Native SDXL-Inpainting 1.0 + Multi-Band Laplacian Pyramid Seamless Inpainter
-===============================================================================
-Replaces the legacy SD 1.5 Img2Img narrow-band repaint (which caused global Lab color
-shifts, cartoon black outlines, 1px white boundary seams, and Layer 0 blue-gray mush)
-with a genuine mask-conditioned 1024px generative inpainting architecture:
+SDXL-Inpainting + Multi-Band Laplacian Pyramid Seamless Inpainter
+===================================================================
+Mask-conditioned 1024px generative hidden-band completion:
 
-  1. Native 9-Channel Mask-Conditioned `StableDiffusionXLInpaintPipeline` (FP16 +
-     `enable_model_cpu_offload()` + `enable_vae_tiling()` -> fits comfortably in RTX 4060 8GB!)
-     - Operates on exact tight crops around the occlusion band (`padding_mask_crop`)
-     - Reads the EXACT pigment palette, mineral brushwork, and silk/paper grain directly
-       from the unmasked context pixels (zero global palette drift, zero cartoon black lines!).
-  2. Unified Mask Alignment + Multi-Band Laplacian Pyramid Seamless Blending:
-     - Uses the EXACT same `inpaint_mask` across LaMa seed -> SDXL-Inpaint -> Pyramid Blend
-       (100% eliminates the 1px bright seam halo!).
-     - 4-level Laplacian Pyramid blending smoothly harmonizes low-frequency illumination &
-       color across the cut while keeping 100% of SDXL's crisp high-frequency brushwork!
-  3. Local Spatially-Varying Color Rim Guard (replaces broken global Lab mean shift):
-     - Diffuses local rim color residuals smoothly inward via normalized Gaussian convolution
-       so blue-green rock stays blue-green and warm ochre silk stays warm ochre!
-  4. Layer 0 Smart Silk/Backdrop Construction (ZERO Blue-Gray Checkerboard Mush!):
-     - Instead of forcing LaMa to hallucinate 67% of the entire canvas (which collapsed into
-       ugly blue-gray diagonal plaid), constructs a coherent ancient-silk/mist base from
-       Layer 0's own visible pixels and runs SDXL-Inpainting ONLY on the ±24° parallax ring!
+  1. Native 9-Channel Mask-Conditioned `StableDiffusionXLInpaintPipeline` (FP16 + component-level
+     mmap disk offload for TextEncoders + VAE tiling on 8GB GPUs), operating on tight crops around
+     occlusion bands and reading pigment/brushwork context directly from unmasked pixels.
+  2. Unified Mask Alignment + Multi-Band Laplacian Pyramid Seamless Blending (4 levels).
+  3. Local Spatially-Varying Color Rim Guard (normalized Gaussian diffusion of local Lab residuals).
+  4. Layer 0 Smart Silk/Backdrop Construction (clean aged-silk/mist extrapolation from visible pixels).
 """
 
 from __future__ import annotations
@@ -197,29 +184,22 @@ def build_clean_layer0_backdrop(
     orig_rgb: np.ndarray,
     visible_mask: np.ndarray,
     inpaint_mask: np.ndarray,
-    band_r: int = 64,
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> np.ndarray:
     """
-    Construct a spotless, coherent ancient-silk / far-mist Layer 0 base without forcing
-    LaMa to hallucinate 65%+ of the canvas into ugly blue-gray diagonal checkerboard mush!
-
-    Returns:
-      - `seed_rgb`: coherent silk/mist backdrop where `visible_mask & ~inpaint_mask` keeps
-        100% original pixels and occluded areas smoothly extend local horizontal/vertical
-        ancient silk tone (with subtle authentic silk grain!).
-      - `parallax_band`: tight binary mask (<= `band_r` px behind Layer 1..K-1) that can
-        ACTUALLY be revealed during ±24° camera rotation -> fed into SDXL-Inpainting 1.0!
+    Construct a spotless, coherent ancient-silk / far-mist Layer 0 base where
+    `visible_mask & ~inpaint_mask` keeps original pixels and occluded areas smoothly
+    extend local silk tone with subtle authentic grain.
     """
     h, w = orig_rgb.shape[:2]
     clean = (visible_mask > 0) & (inpaint_mask == 0)
     if clean.sum() < 64:
-        return orig_rgb.copy(), (inpaint_mask > 0).astype(np.uint8)
+        return orig_rgb.copy()
     # Keep a small safety margin inside the visible boundary so foreground ink strokes that sit
     # on the occlusion contour never leak into the extrapolated backdrop as dotted outlines.
     k_er = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     clean = cv2.erode(clean.astype(np.uint8), k_er) > 0
     if clean.sum() < 64:
-        return orig_rgb.copy(), (inpaint_mask > 0).astype(np.uint8)
+        return orig_rgb.copy()
 
     # 1. Build smooth spatially-coherent silk/mist field via normalized multi-scale convolution.
     #    Exclude bright red collector seals (Lab a > 142) and dark ink calligraphy in upper sky
@@ -231,7 +211,6 @@ def build_clean_layer0_backdrop(
     clean_silk = clean & not_seal & not_ink_text
     if clean_silk.sum() < 64:
         clean_silk = clean
-    clean_f = clean.astype(np.float32)
     clean_silk_f = clean_silk.astype(np.float32)
     # Use a 2-pass normalized convolution (downscaled 4x for instant global reach!)
     sh, sw = max(64, h // 4), max(64, w // 4)
@@ -282,21 +261,16 @@ def build_clean_layer0_backdrop(
     if non_keep.any():
         seed_rgb[non_keep] = np.clip(extrap_full[non_keep], 0, 255).astype(np.uint8)
 
-    # 2. Tight ±24° visibility band directly behind foreground ridges (the ONLY zone SDXL needs to paint!)
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * band_r + 1, 2 * band_r + 1))
-    vis_dil = cv2.dilate(clean.astype(np.uint8), k)
-    parallax_band = (vis_dil & (inpaint_mask > 0).astype(np.uint8)).astype(np.uint8)
-    return seed_rgb, parallax_band
+    return seed_rgb
 
 
 class GenerativeBandInpainter:
     """
-    v7 Generative Narrow-Band Inpainter:
-      - Primary backend: Native 1024px `SDXL-Inpainting 1.0` (`models/sdxl-inpaint`)
-        with `enable_model_cpu_offload()` + `enable_vae_tiling()` (fits cleanly in 8GB VRAM!).
-      - Fallback backend: `SD 1.5` (if SDXL weights are absent) + Laplacian Pyramid Blend.
-      - Strictly unified masks + spatially-varying local color guard + 4-level Laplacian
-        Pyramid seamless blending -> ZERO color discontinuity, ZERO 1px white seam!
+    Generative narrow-band inpainter:
+      - Primary backend: native 1024px `SDXL-Inpainting 1.0` (`models/sdxl-inpaint`) with
+        component-level mmap disk offload and VAE tiling.
+      - Fallback backend: LaMa seed + harmonized Laplacian Pyramid Blend.
+      - Unified masks + local color rim guard + 4-level pyramid blending.
     """
 
     def __init__(self, config: PipelineConfig, style: str = "blue-green", enable_sd_detail: bool = True) -> None:
@@ -305,8 +279,6 @@ class GenerativeBandInpainter:
         self.enable_sd_detail = enable_sd_detail
         self._sdxl_pipe = None
         self._sdxl_checked = False
-        self._sd15_pipe = None
-        self._sd15_checked = False
 
     def _load_sdxl_disk_offload(self, sdxl_dir: Path, dtype: torch.dtype):
         """Low-host-RAM SDXL loading: UNet/VAE stream straight to GPU, TextEncoders keep mmap weights on disk."""
@@ -401,39 +373,6 @@ class GenerativeBandInpainter:
             self._sdxl_pipe = None
         return self._sdxl_pipe
 
-    def _load_sd15_pipe(self):
-        if self._sd15_checked:
-            return self._sd15_pipe
-        self._sd15_checked = True
-        if not self.enable_sd_detail:
-            return None
-
-        sd_dir = self.config.models_dir / "sd15"
-        if not (sd_dir / "unet" / "diffusion_pytorch_model.fp16.safetensors").exists():
-            return None
-
-        try:
-            from diffusers import StableDiffusionImg2ImgPipeline, UniPCMultistepScheduler
-
-            dtype = torch.float16 if self.config.device == "cuda" else torch.float32
-            pipe = StableDiffusionImg2ImgPipeline.from_pretrained(
-                str(sd_dir),
-                torch_dtype=dtype,
-                variant="fp16",
-                safety_checker=None,
-                feature_extractor=None,
-                requires_safety_checker=False,
-                local_files_only=True,
-            )
-            pipe.scheduler = UniPCMultistepScheduler.from_config(pipe.scheduler.config)
-            pipe.to(self.config.device)
-            if self.config.device == "cuda":
-                pipe.enable_attention_slicing()
-            self._sd15_pipe = pipe
-        except Exception as exc:
-            logger.warning("[GenerativeBand] SD 1.5 fallback load failed (%s)", exc)
-            self._sd15_pipe = None
-        return self._sd15_pipe
 
     def _style_prompts(self, layer_idx: int = 1, is_water: bool = False) -> Tuple[str, str]:
         if layer_idx == 0:
@@ -571,16 +510,14 @@ class GenerativeBandInpainter:
         water_mask: Optional[np.ndarray] = None,
     ) -> Tuple[np.ndarray, str]:
         """
-        v7-Iter2 Localized Native-Resolution SDXL-Inpainting 1.0 + Laplacian Pyramid Blend:
-          - Splits wide/tall masks into localized <= 896px overlapping tiles (at 1:1 native
-            pixel resolution so narrow occlusion bands NEVER get squashed to 3 latent pixels!).
-          - Higher denoising strength (0.80, 22 steps) paints authentic crisp Song/Ming rock
-            cunfa brushwork & mineral azurite slopes instead of smooth beige blur!
+        Localized native-resolution SDXL-Inpainting + Laplacian Pyramid Blend:
+          - Splits wide/tall masks into overlapping native-resolution tiles so narrow
+            occlusion bands are not downscaled.
+          - Uses higher denoising strength for crisp rock/brushwork texture.
         """
         h, w = lama_rgb.shape[:2]
         if layer_idx == 0:
-            seed_rgb, _ = build_clean_layer0_backdrop(orig_rgb, visible_mask, inpaint_mask, band_r=56)
-            return seed_rgb, "clean-silk"
+            return build_clean_layer0_backdrop(orig_rgb, visible_mask, inpaint_mask), "clean-silk"
         band = (inpaint_mask > 0).astype(np.uint8)
         base_work = lama_rgb
 
@@ -718,11 +655,7 @@ class GenerativeBandInpainter:
         if self._sdxl_pipe is not None:
             del self._sdxl_pipe
             self._sdxl_pipe = None
-        if self._sd15_pipe is not None:
-            del self._sd15_pipe
-            self._sd15_pipe = None
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         self._sdxl_checked = False
-        self._sd15_checked = False

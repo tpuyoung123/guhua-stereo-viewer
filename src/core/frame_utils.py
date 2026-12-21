@@ -33,13 +33,6 @@ def _save_gray(path: Path, gray_f32: np.ndarray) -> None:
     Image.fromarray(u8, mode="L").save(path, compress_level=3)
 
 
-def _detect_layout(w: int, h: int) -> str:
-    aspect = w / float(h)
-    if aspect >= 2.05:
-        return "wide-scroll"
-    if aspect <= 0.64:
-        return "tall-scroll"
-    return "standard"
 
 
 def _compute_zones(full_w: int, full_h: int, layout: str) -> List[Dict]:

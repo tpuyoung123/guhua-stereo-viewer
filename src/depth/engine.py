@@ -1,5 +1,5 @@
 """
-v8 Stage 1 — Painting-Grade Composite Depth Engine (`pipeline/v8/depth_engine.py`)
+Stage 1 — Painting-Grade Composite Depth Engine
 ===================================================================================
 Builds a piecewise-smooth, 1px silhouette-snapped depth map D(x, y) in [0, 1]
 (1.0 = near, 0.0 = far) tailored specifically to Chinese landscape scrolls:
@@ -38,7 +38,6 @@ from typing import Dict, Optional, Tuple
 import cv2
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 from ..core.config import PipelineConfig
 from .methods.semantic import (
@@ -590,7 +589,7 @@ def estimate_masked_da3_multiscale(
 
 
 # ---------------------------------------------------------------------------
-# Stage 1D: Painting-Domain Structural & Atmospheric Priors (v8)
+# Stage 1D: Painting-Domain Structural & Atmospheric Priors
 # ---------------------------------------------------------------------------
 
 def _build_sky_and_seal_mask(
@@ -711,9 +710,8 @@ def _fit_smooth_monotonic_water_plane(
         sd = (0.65 * d_mari[shore] + 0.35 * d_base[shore]).astype(np.float64)
         all_y = np.concatenate([wy, sy])
         all_d = np.concatenate([wd, sd])
-        all_w = np.concatenate([np.ones_like(wy), np.full_like(sy, 0.55)])
     else:
-        all_y, all_d, all_w = wy, wd, np.ones_like(wy)
+        all_y, all_d = wy, wd
 
     # Fit smooth monotonic power ramp: d(t) = d0 + (d1 - d0) * t^gamma
     top_band = all_y <= 0.22
@@ -744,7 +742,7 @@ def _fit_smooth_monotonic_water_plane(
     return water_surface, water_bin.astype(np.float32)
 
 
-def apply_v8_painting_priors(
+def apply_painting_priors(
     d_mari: np.ndarray,
     d_da3_macro: np.ndarray,
     rgb: np.ndarray,
@@ -1117,34 +1115,6 @@ def refine_fine_ink_branches(
     return out.astype(np.float32)
 
 
-def build_tree_ink_support(
-    rgb: np.ndarray,
-    sem: np.ndarray,
-    close_r: int = 6,
-    fringe_r: int = 10,
-    ink_delta: float = 0.045,
-) -> np.ndarray:
-    """CLPD tree mask plus nearby dark ink fringe (needles/twigs missed by the semantic parser)."""
-    raw = sem == ID_TREES
-    if not raw.any():
-        return np.zeros(raw.shape, dtype=bool)
-    if fringe_r > 0:
-        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
-        kf = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(fringe_r) + 1, 2 * int(fringe_r) + 1))
-        local_bg = cv2.GaussianBlur(cv2.dilate(gray, kf), (0, 0), max(2.0, fringe_r * 0.5))
-        dark = (local_bg - gray) > float(ink_delta)
-    else:
-        dark = None
-    if close_r > 0:
-        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(close_r) + 1, 2 * int(close_r) + 1))
-        closed = cv2.morphologyEx(raw.astype(np.uint8), cv2.MORPH_CLOSE, k) > 0
-    else:
-        closed = raw
-    support = raw.copy()
-    if dark is not None:
-        near = cv2.distanceTransform((~closed).astype(np.uint8), cv2.DIST_L2, 5) <= float(fringe_r)
-        support |= near & dark
-    return support
 
 
 def stabilize_foliage_depth(
@@ -1296,7 +1266,7 @@ def run_depth_engine(
     reuse_cached_models: bool = True,
 ) -> Dict:
     """
-    Executes the complete v8 painting-grade depth engine on `full_rgb`.
+    Executes the complete painting-grade depth engine on `full_rgb`.
     Returns dict with `depth_ref`, `depth_work`, `sem_work`, `border_mask_work`,
     `sky_hard_work`, `ref_rgb`, `work_rgb`, `layout`, `timings`, `meta`.
     """
@@ -1318,7 +1288,7 @@ def run_depth_engine(
     timings: Dict[str, float] = {}
 
     # 1. Clean Marigold Global Depth
-    mari_p = cdir / "v8_marigold.npy" if cdir else None
+    mari_p = cdir / "marigold.npy" if cdir else None
     if reuse_cached_models and mari_p and mari_p.exists():
         d_mari = np.load(mari_p)
         if d_mari.shape != (wh, ww):
@@ -1351,8 +1321,8 @@ def run_depth_engine(
     solid_terrain = np.isin(sem, SOLID_TERRAIN_IDS) & (~border_mask) & (~sky_hard_pre)
 
     # 4. Sky/Water-Masked Multi-Scale DA3 (default DA3-Small)
-    da3_m_p = cdir / "v8_da3_macro.npy" if cdir else None
-    da3_h_p = cdir / "v8_da3_hf_ref.npy" if cdir else None
+    da3_m_p = cdir / "da3_macro.npy" if cdir else None
+    da3_h_p = cdir / "da3_hf_ref.npy" if cdir else None
     if reuse_cached_models and da3_m_p and da3_h_p and da3_m_p.exists() and da3_h_p.exists():
         d_da3_macro = np.load(da3_m_p)
         d_da3_hf_ref = np.load(da3_h_p)
@@ -1373,7 +1343,7 @@ def run_depth_engine(
 
     # 5. Painting-Domain Structural & Atmospheric Priors
     t_pr = time.perf_counter()
-    d_struct_work, prior_meta = apply_v8_painting_priors(
+    d_struct_work, prior_meta = apply_painting_priors(
         d_mari, d_da3_macro, work_rgb, sem, border_mask, layout=layout
     )
     timings["priors_s"] = round(time.perf_counter() - t_pr, 3)
@@ -1415,8 +1385,8 @@ def run_depth_engine(
 
     d_work_final = cv2.resize(d_ref, (ww, wh), interpolation=cv2.INTER_AREA)
     if cdir is not None:
-        np.save(cdir / "v8_depth_ref.npy", d_ref)
-        np.save(cdir / "v8_depth_work.npy", d_work_final)
+        np.save(cdir / "depth_ref.npy", d_ref)
+        np.save(cdir / "depth_work.npy", d_work_final)
 
     return {
         "depth_ref": d_ref,

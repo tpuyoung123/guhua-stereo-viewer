@@ -31,24 +31,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
 
-from ..depth.methods.semantic import (
-    ID_BOAT,
-    ID_BRIDGE,
-    ID_BUILDING,
-    ID_PERSON,
-    ID_RIVER,
-    ID_SKY,
-)
 
 logger = logging.getLogger(__name__)
-
-ATOMIC_STRUCT_IDS = (ID_BRIDGE, ID_BUILDING, ID_BOAT, ID_PERSON)
-
 
 @dataclass
 class LDISheet:
@@ -179,17 +168,6 @@ def _harmonic_extrapolate_depth(
     return np.clip(cur, 0.0, 1.0).astype(np.float32)
 
 
-def compute_true_occlusion_edges(depth: np.ndarray, occ_thresh: float = 0.058, kernel_size: int = 5) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Detects true occlusion discontinuities where depth jumps sharply across a small neighborhood.
-    Continuous receding lakes & gradual misty hills have jump < 0.015 and NEVER trigger.
-    Returns `(occ_edge_bool, jump_f32)`.
-    """
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
-    dmax = cv2.dilate(depth, k)
-    dmin = cv2.erode(depth, k)
-    jump = (dmax - dmin).astype(np.float32)
-    return jump >= float(occ_thresh), jump
 
 
 def filter_major_occlusion_border(
@@ -225,145 +203,8 @@ def filter_major_occlusion_border(
     return keep, occ & ~keep
 
 
-def choose_ldi_thresholds(
-    depth: np.ndarray,
-    sky_hard: np.ndarray,
-    num_layers: int = 6,
-) -> List[float]:
-    """
-    Choose `num_layers` monotonic depth stratum thresholds `[0.0, t1, t2, ..., 1.0001]`.
-    Sheet 0 is dedicated to sky/far horizon (`[0.0, t1]`); sheets 1..K-1 partition painted terrain
-    evenly with gentle snapping to local depth-histogram valleys.
-    """
-    num_layers = max(4, min(8, int(num_layers)))
-    terrain = depth[(~sky_hard) & (depth > 0.035)]
-    if terrain.size < 500:
-        qs = np.linspace(0.0, 1.0, num_layers + 1)
-        qs[-1] = 1.0001
-        return [round(float(x), 4) for x in qs]
-
-    t1 = float(np.clip(max(0.042, np.percentile(terrain, 2.0) * 0.85), 0.038, 0.095))
-    k_terrain = num_layers - 1
-    q_mids = np.quantile(terrain, np.linspace(0.0, 1.0, k_terrain + 1)[1:-1])
-
-    hist, edges = np.histogram(terrain, bins=160, range=(t1, 1.0))
-    centers = 0.5 * (edges[:-1] + edges[1:])
-    hist_s = cv2.GaussianBlur(hist.astype(np.float32)[None, :], (1, 9), 2.0)[0]
-
-    thresholds = [0.0, t1]
-    for q in q_mids:
-        win = np.abs(centers - float(q)) <= 0.045
-        if win.any():
-            idxs = np.flatnonzero(win)
-            best_i = idxs[int(np.argmin(hist_s[idxs]))]
-            thresholds.append(float(centers[best_i]))
-        else:
-            thresholds.append(float(q))
-    thresholds.append(1.0001)
-
-    # Ensure clean minimum spacing
-    min_sep = 0.075
-    for i in range(2, len(thresholds) - 1):
-        thresholds[i] = max(thresholds[i], thresholds[i - 1] + min_sep)
-    for i in range(len(thresholds) - 2, 1, -1):
-        thresholds[i] = min(thresholds[i], thresholds[i + 1] - min_sep)
-
-    return [round(float(x), 4) for x in thresholds]
 
 
-def build_ldi_global_label_map(
-    depth: np.ndarray,
-    sem_map: np.ndarray,
-    sky_hard: np.ndarray,
-    thresholds: List[float],
-    num_layers: int,
-    occ_thresh: float = 0.058,
-) -> Tuple[np.ndarray, Dict]:
-    """
-    Builds ONE globally consistent LDI sheet assignment across the full scroll (ZERO multi-zone seams!):
-      1. Base monotonic depth-stratum assignment (`0 = sky`, `1..K-1 = terrain strata`).
-      2. Atomic architectural cohesion: keeps bridges, pavilions, buildings, and boats on a single
-         cohesive sheet so structures never split across strata!
-      3. Local Occlusion-Edge Push: if a sharp real occlusion edge (ΔD >= occ_thresh) falls
-         INSIDE a single sheet `k`, pushes the local near-side patch up to `k+1` (or far side to `k-1`)
-         so foreground silhouettes cleanly separate from the background behind them!
-      4. Small-speck cleanup (`< 48px` isolated noise absorbed by dominant neighbor).
-    """
-    h, w = depth.shape[:2]
-    sem = sem_map if sem_map.shape[:2] == (h, w) else cv2.resize(sem_map, (w, h), interpolation=cv2.INTER_NEAREST)
-    sky = sky_hard if sky_hard.shape[:2] == (h, w) else (cv2.resize(sky_hard.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST) > 0)
-
-    labels = np.zeros((h, w), dtype=np.int32)
-    for i in range(num_layers):
-        lo, hi = thresholds[i], thresholds[i + 1]
-        labels[(depth >= lo) & (depth < hi)] = i
-    labels[depth >= thresholds[-2]] = num_layers - 1
-    labels[sky] = 0
-
-    # 2. Atomic cohesion for bridges / pavilions / buildings / boats / figures
-    arch_mask = np.isin(sem, ATOMIC_STRUCT_IDS) & (~sky)
-    if arch_mask.any():
-        closed = cv2.morphologyEx(arch_mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-        ncc, cc, stats, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
-        for cid in range(1, ncc):
-            if int(stats[cid, cv2.CC_STAT_AREA]) < 28:
-                continue
-            x0, y0 = int(stats[cid, cv2.CC_STAT_LEFT]), int(stats[cid, cv2.CC_STAT_TOP])
-            bw, bh = int(stats[cid, cv2.CC_STAT_WIDTH]), int(stats[cid, cv2.CC_STAT_HEIGHT])
-            m = (cc[y0 : y0 + bh, x0 : x0 + bw] == cid) & arch_mask[y0 : y0 + bh, x0 : x0 + bw]
-            if not m.any():
-                continue
-            # Assign entire structure to its 70th-percentile depth sheet (ensuring it sits in front of water behind it!)
-            obj_d = float(np.percentile(depth[y0 : y0 + bh, x0 : x0 + bw][m], 72))
-            target_l = int(np.clip(np.searchsorted(thresholds, obj_d, side="right") - 1, 1, num_layers - 1))
-            # If the structure sits over river water on the same sheet, promote it by +1!
-            px0, py0 = max(0, x0 - 8), max(0, y0 - 8)
-            px1, py1 = min(w, x0 + bw + 8), min(h, y0 + bh + 8)
-            sub_riv = sem[py0:py1, px0:px1] == ID_RIVER
-            if sub_riv.any():
-                riv_l = int(np.median(labels[py0:py1, px0:px1][sub_riv]))
-                if target_l <= riv_l and target_l < num_layers - 1:
-                    target_l = riv_l + 1
-            sub_lbl = labels[y0 : y0 + bh, x0 : x0 + bw]
-            sub_lbl[m] = target_l
-
-    # 3. Local Occlusion-Edge Push: resolve intra-sheet real occlusion jumps!
-    #    Check each stratum k: if a real occlusion edge (jump >= occ_thresh) occurs purely INSIDE sheet k,
-    #    split the locally closer side (D > stratum_mid) up to k+1 (or far side down to k-1 if k == K-1).
-    occ_mask, jump = compute_true_occlusion_edges(depth, occ_thresh=occ_thresh, kernel_size=5)
-    pushed_px = 0
-    k3 = np.ones((3, 3), np.uint8)
-    for k in range(1, num_layers):
-        in_k = labels == k
-        if not in_k.any():
-            continue
-        # Find occlusion pixels where BOTH 3x3 max and min neighbor belong to sheet k!
-        eroded_k = cv2.erode(in_k.astype(np.uint8), k3) > 0
-        intra_occ = occ_mask & eroded_k
-        if int(intra_occ.sum()) < 40:
-            continue
-        # Identify the locally near side directly adjacent to intra-sheet occlusion edges
-        local_mean = cv2.GaussianBlur(depth, (0, 0), 9.0)
-        zone_near_occ = (cv2.dilate(intra_occ.astype(np.uint8), np.ones((21, 21), np.uint8)) > 0) & in_k
-        if k < num_layers - 1:
-            near_side = zone_near_occ & (depth > local_mean + 0.022)
-            # Expand slightly into connected higher-depth pixels within sheet k
-            if near_side.any():
-                labels[near_side] = k + 1
-                pushed_px += int(near_side.sum())
-        else:
-            far_side = zone_near_occ & (depth < local_mean - 0.022)
-            if far_side.any():
-                labels[far_side] = k - 1
-                pushed_px += int(far_side.sum())
-
-    # 4. Tiny speckle cleanup (keeps silhouettes crisp, removes 1-2px islands)
-    labels = cv2.medianBlur(labels.astype(np.uint8), 3).astype(np.int32)
-    labels[sky] = 0
-
-    fracs = [round(float((labels == i).mean()), 4) for i in range(num_layers)]
-    logger.info("[v8 LDI] K=%d strata fracs=%s | intra-sheet occ pushed=%d px", num_layers, fracs, pushed_px)
-    return labels, {"layer_fracs": fracs, "intra_occ_pushed_px": pushed_px}
 
 
 def extract_zone_ldi_sheets(
@@ -380,7 +221,7 @@ def extract_zone_ldi_sheets(
     foreground_mask: Optional[np.ndarray] = None,
 ) -> List[LDISheet]:
     """
-    Constructs the exact v8 LDI sheets for a single zone from its true continuous depth `depth`
+    Constructs the exact LDI sheets for a single zone from its true continuous depth `depth`
     and globally consistent `label_map`.
     """
     h, w = depth.shape[:2]

@@ -29,14 +29,14 @@
 ```text
 .
 ├── src/                            # 统一 Python 包（按流程阶段分类）
-│   ├── core/                       #   config / common / frame_utils
-│   ├── depth/                      #   engine / fusion / estimator / infer / prior / optimize
+│   ├── core/                       #   config / frame_utils
+│   ├── depth/                      #   engine / fusion
 │   │   └── methods/                #   marigold / da3 / semantic / common
-│   ├── layering/                   #   labels / ldi / regions / order / grouping / masks / three_layers
+│   ├── layering/                   #   labels / ldi
 │   ├── completion/                 #   inpaint / generative / detail
-│   ├── rendering/                  #   alpha / sideview / stage
+│   ├── rendering/                  #   alpha
 │   ├── export/                     #   web manifest & assets
-│   └── workflow/                   #   runner / scene / pipeline（生产处理入口）
+│   └── workflow/                   #   runner / scene（生产处理入口）
 ├── tests/                          # 本地单元测试与测试脚本（不纳入版本管理）
 ├── web/                            # Vite + Three.js 纯静态前端
 ├── configs/defaults.json           # 默认参数与环境变量快照
@@ -70,7 +70,6 @@ uv pip install --python .venv/Scripts/python.exe -e ".[dev,scene]"
 | DA3 深度模型 | `models/da3-small/`（默认）、`models/da3-base/`、`models/da3mono-large/` | Stage 1 掩码多尺度细节深度（`--da3-model` 或 `DA3_MODEL` 切换） |
 | big-lama | `models/big-lama.pt` | 隐藏带遮挡补全（`--no-sd` 时仍需） |
 | SDXL-Inpainting（可选） | `models/sdxl-inpaint/` | 隐藏带生成式补全（默认磁盘 mmap 卸载 TextEncoder，offload 缓存约 1.9GB） |
-| SlimSAM-uniform-77（可选） | `models/SlimSAM-uniform-77/` | 本地对象掩码工具 |
 
 ### 3. 运行
 
@@ -79,9 +78,6 @@ uv pip install --python .venv/Scripts/python.exe -e ".[dev,scene]"
 python -m src.workflow.scene \
     --image path/to/painting.jpg \
     --scene-id demo --out-root outputs/scenes --models-dir models --no-sd
-
-# 本地基础管线
-python -m src.workflow.pipeline path/to/painting.jpg --out outputs/xishan_large
 ```
 
 ### 4. 前端

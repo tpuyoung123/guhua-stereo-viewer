@@ -7,7 +7,6 @@ import cv2
 import numpy as np
 from scipy import ndimage
 
-from ...core.config import PipelineConfig
 
 
 @dataclass
@@ -59,17 +58,6 @@ def cosine_window_2d(h: int, w: int, fl: int, fr: int, ft: int, fb: int) -> np.n
     return (cosine_window_1d(h, ft, fb)[:, None] * cosine_window_1d(w, fl, fr)[None, :]).astype(np.float32)
 
 
-def align_affine(src: np.ndarray, ref: np.ndarray) -> Tuple[float, float]:
-    """Robust least-squares affine fit: a * src + b ~= ref on overlap regions."""
-    s = src.reshape(-1).astype(np.float64)
-    r = ref.reshape(-1).astype(np.float64)
-    s_mean, r_mean = s.mean(), r.mean()
-    s_std, r_std = s.std(), r.std()
-    if s_std < 1e-6 or r_std < 1e-6:
-        return 1.0, float(r_mean - s_mean)
-    a = np.clip(r_std / s_std, 0.55, 1.85)
-    b = r_mean - a * s_mean
-    return float(a), float(b)
 
 
 def normalize_robust(d: np.ndarray, lo_pct: float = 1.0, hi_pct: float = 99.0) -> np.ndarray:
@@ -128,62 +116,6 @@ def detect_silk_or_paper_mask(rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     return blank_mask.astype(np.float32), top_sky_mask
 
 
-def optimize_guofeng_depth(
-    rgb: np.ndarray,
-    raw_depth: np.ndarray,
-    config: PipelineConfig,
-    layout: str = "standard",
-    macro_weight_override: float | None = None,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Shared Chinese landscape depth post-optimization:
-      - Smoothly locks hole-filled top silk sky to flat far background
-      - Applies gentle Three-Distances vertical prior on painted regions
-      - Applies non-linear mid/far dynamic range expansion + fine ink guided filter
-    """
-    h, w = raw_depth.shape
-    d = normalize_robust(raw_depth, 1.2, 98.8)
-    d = cv2.bilateralFilter(d, d=5, sigmaColor=0.06, sigmaSpace=5)
-
-    blank_mask, top_sky_mask = detect_silk_or_paper_mask(rgb)
-    y_norm = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
-    y_prior = np.power(y_norm, 1.15)
-
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
-    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV).astype(np.float32)
-    sat = hsv[..., 1] / 255.0
-    local_detail = np.abs(gray - cv2.GaussianBlur(gray, (0, 0), sigmaX=4.0))
-    local_detail = np.clip(local_detail / (np.percentile(local_detail, 98) + 1e-6), 0.0, 1.0)
-    structure_cue = cv2.GaussianBlur(
-        np.clip((1.0 - gray) * 0.55 + sat * 0.30 + local_detail * 0.15, 0.0, 1.0),
-        (0, 0),
-        sigmaX=3.0,
-    )
-
-    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
-    guide = (0.68 * gray + 0.32 * np.clip(np.abs(lab[..., 2] - 128.0) / 64.0, 0.0, 1.0)).astype(np.float32)
-
-    top_sky_guided = guided_filter(guide, top_sky_mask.astype(np.float32), radius=10, eps=2e-3)
-    top_sky_soft = np.clip(cv2.GaussianBlur(top_sky_guided, (0, 0), sigmaX=4.0), 0.0, 1.0)
-
-    non_sky = 1.0 - top_sky_soft
-    macro_w = macro_weight_override if macro_weight_override is not None else (0.26 if layout == "tall-scroll" else 0.16)
-    macro_prior = np.clip(0.76 * y_prior + 0.24 * structure_cue, 0.0, 1.0)
-    d = (1.0 - macro_w * non_sky) * d + (macro_w * non_sky) * macro_prior
-
-    sky_target = np.clip(0.01 + 0.26 * np.power(y_norm, 1.9), 0.01, 0.28)
-    pull = np.clip(blank_mask * np.where(y_norm < 0.50, 0.55, 0.20).astype(np.float32), 0.0, 0.72)
-    d = d * (1.0 - pull) + np.minimum(d, sky_target) * pull
-    d = d * (1.0 - 0.92 * top_sky_soft) + 0.01 * (0.92 * top_sky_soft)
-
-    gamma = float(np.clip(config.midfar_gamma, 0.65, 1.0))
-    d = np.where(d > 0.03, np.power(np.clip(d, 0.0, 1.0), gamma), d).astype(np.float32)
-
-    r_fine = max(4, config.guided_radius)
-    d = 0.74 * guided_filter(guide, d, radius=r_fine, eps=config.guided_eps) + 0.26 * d
-    d = normalize_robust(d, 0.5, 99.5)
-    top_sky_clean = (top_sky_soft > 0.65).astype(np.uint8)
-    return d, blank_mask, top_sky_clean
 
 
 def detect_water_mask(rgb: np.ndarray, depth: np.ndarray) -> np.ndarray:
