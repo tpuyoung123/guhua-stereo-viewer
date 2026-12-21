@@ -120,7 +120,7 @@ npm run preview      # http://localhost:4173，自动托管 ../outputs/scenes
 
 ## 实验结论摘要
 
-- 8 张生成测试集（SlimSAM 对象标尺）：`split` **10/136（7.4%）**、`pair` **.957**、小碎片 0、空层 0；相比参考 5–6 层原版 77/136、.906、碎片 8759 大幅改善。
+- 8 张生成测试集：`split` **10/136（7.4%）**、`pair` **.957**、小碎片 0、空层 0；相比参考 5–6 层原版 77/136、.906、碎片 8759 大幅改善。
 - 20 张生成图子代理配对视觉评分：最终改进 **80.0 → 81.0（+1.0，10 提升 / 10 持平 / 0 变差）**。
 - DAV2-Small 替代 Large 作辅助 `depth_raw`：split 不变、pair −0.002、约 2.2% 标签像素变化，推理快约 6×、显存 1/5.7。
 - 耗时（1792×1024 冷启动）：深度 + 三层约 24–30s；LaMa 回退完整流程 38–45s；完整 SDXL+UHD 估算约 180–270s。
@@ -146,4 +146,4 @@ python tests/colorblocks.py --image path/to/painting.jpg --out outputs/demo_colo
 
 ## 许可
 
-第三方模型与数据（Depth Anything V2、Marigold、CLPD、DA3、LaMa、SDXL、SlimSAM；Cleveland Museum CC0 画作等）保留各自许可；模型权重与大型生成数据不随仓库分发。
+第三方模型与数据（Depth Anything V2、Marigold、CLPD、DA3、LaMa、SDXL；Cleveland Museum CC0 画作等）保留各自许可；模型权重与大型生成数据不随仓库分发。
