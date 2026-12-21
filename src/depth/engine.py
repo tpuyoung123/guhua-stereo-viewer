@@ -79,6 +79,8 @@ SOLID_TERRAIN_IDS = (
     ID_ROCK,
     ID_GRASS,
 )
+# Architectural structures keep 100% Marigold depth + arch-prominence prior (DA3 macro can bias thin roofs/railings)
+DA3_ARCH_GUARD_IDS = (ID_BUILDING, ID_BRIDGE, ID_BOAT, ID_PERSON)
 
 
 def detect_layout(w: int, h: int) -> str:
@@ -765,11 +767,13 @@ def apply_v8_painting_priors(
 
     sky_hard, top_cloud, valley_cloud = _build_sky_and_seal_mask(rgb, sem, border_mask)
     solid_terrain = np.isin(sem, SOLID_TERRAIN_IDS) & (~border_mask) & (~sky_hard)
+    arch_guard = np.isin(sem, DA3_ARCH_GUARD_IDS) & (~border_mask) & (~sky_hard)
 
     # 1. Domain-Selective Backbone Fusion:
-    #    - Inside solid terrain: 50% Marigold (global depth truth) + 50% Masked DA3 (crisp mountain ridges)
+    #    - Inside solid terrain: Marigold + Masked DA3 (crisp mountain ridges)
+    #    - Architectural structures: 100% Marigold (small DA3 checkpoints bias roofs/bridges)
     #    - On sky / clouds / open water: 100% Marigold (zero DA3 aged-silk wall bias!)
-    terrain_w = cv2.GaussianBlur(solid_terrain.astype(np.float32), (0, 0), 3.0)
+    terrain_w = cv2.GaussianBlur((solid_terrain & (~arch_guard)).astype(np.float32), (0, 0), 3.0)
     da3_w = 0.56 if layout == "tall-scroll" else 0.48
     d = d_mari * (1.0 - da3_w * terrain_w) + d_da3_macro * (da3_w * terrain_w)
 
@@ -1381,8 +1385,9 @@ def run_depth_engine(
     border_ref = cv2.resize(border_mask.astype(np.uint8), (rw, rh), interpolation=cv2.INTER_NEAREST) > 0
     sky_ref = cv2.resize(sky_hard_pre.astype(np.uint8), (rw, rh), interpolation=cv2.INTER_NEAREST) > 0
 
+    arch_ref = np.isin(sem_ref, DA3_ARCH_GUARD_IDS) & (~border_ref) & (~sky_ref)
     terrain_ref_w = cv2.GaussianBlur(
-        (np.isin(sem_ref, SOLID_TERRAIN_IDS) & (~border_ref) & (~sky_ref)).astype(np.float32), (0, 0), 4.0
+        (np.isin(sem_ref, SOLID_TERRAIN_IDS) & (~arch_ref) & (~border_ref) & (~sky_ref)).astype(np.float32), (0, 0), 4.0
     )
     # Inject crisp native-res ridge & boulder micro-relief ONLY on solid terrain
     d_ref = np.clip(d_ref + 0.50 * d_da3_hf_ref * terrain_ref_w, 0.0, 1.0).astype(np.float32)
