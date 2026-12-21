@@ -1,1 +1,1 @@
-"""Hidden-band inpainting and detail super-resolution."""
+"""Hidden-band inpainting and UHD detail helpers."""

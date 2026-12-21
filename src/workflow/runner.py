@@ -38,7 +38,7 @@ from ..completion.generative import GenerativeBandInpainter
 from ..completion.inpaint import LaMaInpainter, traditional_inpaint_color
 from ..rendering.alpha import bleed_alpha_edges
 from ..core.frame_utils import _compute_zones, _fit_multiple8, _layer_label, _save_gray, _save_rgb, _save_rgba
-from ..completion.superres import extract_high_freq_detail, generate_xuan_paper_grain
+from ..completion.detail import extract_high_freq_detail, generate_xuan_paper_grain
 from ..depth.engine import run_depth_engine, stabilize_foliage_depth, stabilize_foreground_depth
 from ..layering.labels import build_layering_labels, render_color_blocks
 from ..depth.fusion import prepare_layering_depth
@@ -247,7 +247,7 @@ def run_scene_pipeline(
         for sh in sheets:
             exact_orig = (sh.visible_mask > 0) | (sh.cont_overlap_mask > 0)
             if sh.index == 0:
-                # Layer 0 skips LaMa -> clean aged-silk extrapolation + SDXL in Stage 3b!
+                # Layer 0 skips LaMa -> clean aged-silk extrapolation directly in Stage 3
                 lama_rgb = base_rgb.copy()
                 trad_rgb = traditional_inpaint_color(base_rgb, sh.visible_mask, sh.inpaint_mask)
             elif sh.inpaint_mask.any():
@@ -293,7 +293,7 @@ def run_scene_pipeline(
     notify("sdxl_inpaint", 0.54, "阶段3 · 分块 SDXL-Inpainting 1.0 遮挡带笔触生成 + 拉普拉斯无缝融合")
     gen_inpainter = GenerativeBandInpainter(cfg, style=style, enable_sd_detail=True)
     gen_backend_used = lama_backend
-    uhd_backend_used = "uhd-ink-hf-detail"
+    detail_backend_used = "uhd-ink-hf-detail"
     total_occ_cov = 0.0
     zones_manifest: List[Dict] = []
 
@@ -383,7 +383,7 @@ def run_scene_pipeline(
 
             # Streamed UHD detail asset for crisp zoom-in
             uhd_rgb = _fit_multiple8(native_crop, zone_uhd_max)
-            uhd_refined, uhd_backend_used = gen_inpainter.refine_uhd_texture_generative(uhd_rgb, hf_strength=0.35)
+            uhd_refined, detail_backend_used = gen_inpainter.refine_uhd_texture_generative(uhd_rgb, hf_strength=0.35)
             uhd_h, uhd_w = uhd_refined.shape[:2]
             detail_hf = extract_high_freq_detail(uhd_refined, base_rgb)
             _save_rgb(z_dir / "uhd_detail.jpg", uhd_refined, quality=94)
@@ -482,7 +482,7 @@ def run_scene_pipeline(
         "models": {
             "depth": f"v8 真深度LDI ({k_layers}层 · Marigold-v1.1 + 掩码{da3_model_name} + CLPD-B5)",
             "inpaint": gen_backend_used,
-            "superres": uhd_backend_used,
+            "detail": detail_backend_used,
             "device": cfg.device,
         },
         "metrics": {

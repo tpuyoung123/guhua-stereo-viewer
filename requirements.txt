@@ -14,7 +14,6 @@ diffusers>=0.30
 accelerate>=0.33
 huggingface-hub>=0.24
 addict>=2.4
-spandrel>=0.4
 fastapi>=0.115
 uvicorn>=0.30
 python-multipart>=0.0.9

@@ -100,6 +100,56 @@ def _laplacian_pyramid_blend(
     return np.clip(recon[:h, :w], 0.0, 255.0).astype(np.uint8)
 
 
+def _mirror_visible_texture_into_band(
+    seed_rgb: np.ndarray,
+    ctx_rgb: np.ndarray,
+    band_mask: np.ndarray,
+    ctx_mask: np.ndarray,
+) -> np.ndarray:
+    """Borrow authentic brushwork from adjacent visible pixels into a flat inpainted band.
+
+    A narrow LaMa fill is color-consistent on average but smooth and averaged across the
+    silhouette, so at oblique angles it reads as a pale silhouette-shaped ghost. Mirror-sample
+    high-frequency brushwork from the visible side of the occlusion edge and keep the seed's
+    smooth illumination so the revealed band no longer looks like a flat outline.
+    """
+    band = (band_mask > 0) & (ctx_mask == 0)
+    ctx = ctx_mask > 0
+    if band.sum() < 24 or ctx.sum() < 64:
+        return seed_rgb
+
+    from scipy import ndimage
+
+    h, w = band.shape
+    _, inds = ndimage.distance_transform_edt(~ctx, return_distances=True, return_indices=True)
+    ny, nx = inds[0], inds[1]
+    yy, xx = np.indices((h, w))
+    qy = np.clip(2 * ny - yy, 0, h - 1)
+    qx = np.clip(2 * nx - xx, 0, w - 1)
+    valid = ctx[qy, qx]
+    for scale in (0.66, 0.33):
+        need = ~valid
+        if not need.any():
+            break
+        qy2 = np.clip(ny + (ny - yy) * scale, 0, h - 1).astype(np.int32)
+        qx2 = np.clip(nx + (nx - xx) * scale, 0, w - 1).astype(np.int32)
+        ok = ctx[qy2, qx2]
+        take = need & ok
+        qy = np.where(take, qy2, qy)
+        qx = np.where(take, qx2, qx)
+        valid = valid | take
+    qy = np.where(valid, qy, ny)
+    qx = np.where(valid, qx, nx)
+
+    reflected = ctx_rgb[qy, qx].astype(np.float32)
+    seed_f = seed_rgb.astype(np.float32)
+    reflected_lo = cv2.GaussianBlur(reflected, (0, 0), sigmaX=7.0, sigmaY=7.0)
+    seed_lo = cv2.GaussianBlur(seed_f, (0, 0), sigmaX=7.0, sigmaY=7.0)
+    out = seed_rgb.copy()
+    out[band] = np.clip(seed_lo + (reflected - reflected_lo), 0.0, 255.0).astype(np.uint8)[band]
+    return out
+
+
 def _local_color_rim_harmonize(
     gen_rgb: np.ndarray,
     ref_rgb: np.ndarray,
@@ -529,15 +579,14 @@ class GenerativeBandInpainter:
         """
         h, w = lama_rgb.shape[:2]
         if layer_idx == 0:
-            seed_rgb, band = build_clean_layer0_backdrop(orig_rgb, visible_mask, inpaint_mask, band_r=56)
-            base_work = seed_rgb
-        else:
-            band = (inpaint_mask > 0).astype(np.uint8)
-            base_work = lama_rgb
+            seed_rgb, _ = build_clean_layer0_backdrop(orig_rgb, visible_mask, inpaint_mask, band_r=56)
+            return seed_rgb, "clean-silk"
+        band = (inpaint_mask > 0).astype(np.uint8)
+        base_work = lama_rgb
 
         band_px = int(band.sum())
         if band_px < 180:
-            return base_work, "clean-silk" if layer_idx == 0 else "lama-hf"
+            return base_work, "lama-hf"
 
         # Clean visible context canvas (zero foreground color bleed)
         exact_vis = (visible_mask > 0) & (inpaint_mask == 0)
@@ -552,8 +601,6 @@ class GenerativeBandInpainter:
         bh_box, bw_box = y1 - y0, x1 - x0
 
         pipe = self._load_sdxl_pipe()
-        if pipe is None and layer_idx == 0:
-            return base_work.copy(), "clean-silk"
         if pipe is not None:
             try:
                 out = base_work.copy()
@@ -627,13 +674,16 @@ class GenerativeBandInpainter:
                 return out, "sdxl-inpaint-tiled+pyramid"
             except Exception as exc:
                 logger.warning("[GenerativeBand] SDXL-Inpainting failed (%s); falling back to LaMa+Pyramid", exc)
-                if layer_idx == 0:
-                    return base_work.copy(), "clean-silk"
 
-        # Fallback: clean LaMa/Silk + spatially harmonized pyramid blend
+        # Fallback: LaMa seed + mirrored brushwork + spatially harmonized pyramid blend
         crop_seed = base_work[y0:y1, x0:x1]
         crop_ctx = ctx_full[y0:y1, x0:x1]
         crop_band = band[y0:y1, x0:x1]
+        if layer_idx > 0:
+            crop_vis_ctx = (
+                (visible_mask[y0:y1, x0:x1] > 0) & (inpaint_mask[y0:y1, x0:x1] == 0)
+            )
+            crop_seed = _mirror_visible_texture_into_band(crop_seed, crop_ctx, crop_band, crop_vis_ctx)
         harm = _local_color_rim_harmonize(crop_seed, crop_ctx, crop_band, sigma=18.0)
         mask_blend = cv2.GaussianBlur(crop_band.astype(np.float32), (0, 0), sigmaX=1.8)
         blended_crop = _laplacian_pyramid_blend(harm, crop_ctx, mask_blend, levels=4)

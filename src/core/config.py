@@ -52,12 +52,6 @@ class PipelineConfig:
     use_lama: bool = True
     generate_traditional_control: bool = True
 
-    # Super-resolution & dynamic zoom detail assets
-    use_superres: bool = True
-    superres_scale: int = 2
-    superres_tile_size: int = 512
-    ink_preserve_alpha: float = 0.22
-
     # Runtime
     device: str = field(
         default_factory=lambda: "cuda" if torch.cuda.is_available() else "cpu"

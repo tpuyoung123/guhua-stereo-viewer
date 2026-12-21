@@ -20,7 +20,7 @@
  │     → 强制封闭孔融合 → 最小分块 0.1%
  │     → 全分辨率引导滤波边缘细化
  │     → 门限化低纹理约束（仅顶部连通天空/云雾归远；小面积高纯度水体一致性投票）
- └─[4] 场景烘焙（src/workflow/runner.py + src/layering/ldi.py + src/completion/generative.py + src/completion/superres.py）
+ └─[4] 场景烘焙（src/workflow/runner.py + src/layering/ldi.py + src/completion/generative.py + src/completion/detail.py）
        LDI 建层（Type-1 重叠 / Type-2 隐藏带）→ LaMa / 可选 SDXL-Inpainting → UHD → manifest
 ```
 
@@ -33,7 +33,7 @@
 │   ├── depth/                      #   engine / fusion / estimator / infer / prior / optimize
 │   │   └── methods/                #   marigold / da3 / semantic / common
 │   ├── layering/                   #   labels / ldi / regions / order / grouping / masks / three_layers
-│   ├── completion/                 #   inpaint / generative / superres
+│   ├── completion/                 #   inpaint / generative / detail
 │   ├── rendering/                  #   alpha / sideview / stage
 │   ├── export/                     #   web manifest & assets
 │   └── workflow/                   #   runner / scene / pipeline（生产处理入口）
